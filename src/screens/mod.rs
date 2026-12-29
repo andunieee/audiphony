@@ -1,5 +1,7 @@
 mod add;
+mod chapters;
 mod episode;
+mod episodes;
 mod lists;
 mod player;
 mod podcast;
@@ -9,8 +11,9 @@ mod settings;
 
 pub use add::AddScreen;
 pub use episode::EpisodeScreen;
+pub use episodes::EpisodesScreen;
 pub use lists::{DownloadsScreen, HistoryScreen, InboxScreen, QueueScreen};
-pub use player::{BACK_MS, FORWARD_MS, PlayerScreen};
+pub use player::PlayerScreen;
 pub use podcast::PodcastScreen;
 pub use podcasts::PodcastsScreen;
 pub use settings::SettingsScreen;

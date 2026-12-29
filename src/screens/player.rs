@@ -1,13 +1,15 @@
 use freya::{icons::lucide, prelude::*};
 
+use super::chapters::Chapters;
 use crate::{
     app::{Route, open},
-    player::Command,
+    engine::Engine,
+    fmt,
+    player::{Command, Sleep},
     ui::*,
 };
 
-pub const BACK_MS: i64 = 15_000;
-pub const FORWARD_MS: i64 = 30_000;
+const SLEEP_MINUTES: [u64; 6] = [5, 15, 30, 45, 60, 90];
 
 #[derive(PartialEq)]
 pub struct PlayerScreen;
@@ -65,13 +67,9 @@ impl Component for PlayerScreen {
             .child(command_button(&engine, lucide::square(), 44., || {
                 Command::Stop
             }))
-            .child(command_button(&engine, lucide::rotate_ccw(), 50., || {
-                Command::SeekBy(-BACK_MS)
-            }))
+            .child(skip_button(&engine, true, 52.))
             .child(play_button(&engine, &player, 68.))
-            .child(command_button(&engine, lucide::rotate_cw(), 50., || {
-                Command::SeekBy(FORWARD_MS)
-            }))
+            .child(skip_button(&engine, false, 52.))
             .child(command_button(&engine, lucide::skip_forward(), 44., || {
                 Command::Next
             }));
@@ -115,9 +113,34 @@ impl Component for PlayerScreen {
                             .child(title)
                             .child(SeekBar)
                             .child(controls)
-                            .child(speeds),
+                            .child(speeds)
+                            .child(sleep_timer(&engine, player.sleep))
+                            .child(Chapters { episode }),
                     ),
                 ),
             )
     }
+}
+
+fn sleep_timer(engine: &Engine, sleep: Option<Sleep>) -> Rect {
+    let mut options = vec!["Off".to_owned(), "End of episode".to_owned()];
+    options.extend(SLEEP_MINUTES.map(|minutes| format!("{minutes} min")));
+    let (picked, title) = match sleep {
+        None => (Some(0), "Sleep timer".into()),
+        Some(Sleep::EpisodeEnd) => (Some(1), "Stops after this episode".into()),
+        Some(Sleep::After(ms)) => (None, format!("Stops in {}", fmt::clock(ms))),
+    };
+    let engine = engine.clone();
+    rect()
+        .width(Size::fill())
+        .max_width(Size::px(420.))
+        .spacing(12.)
+        .child(line(title, 15., colors().text))
+        .child(chips(&options, picked, move |i: usize| {
+            engine.player().send(Command::Sleep(match i {
+                0 => None,
+                1 => Some(Sleep::EpisodeEnd),
+                i => Some(Sleep::After(SLEEP_MINUTES[i - 2] * 60_000)),
+            }))
+        }))
 }

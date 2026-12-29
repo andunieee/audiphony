@@ -7,11 +7,14 @@ use std::{
 
 use super::*;
 
-type Pages = Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>;
+/// Mime, body and after how many bytes to hang up.
+type Page = (String, Vec<u8>, Option<usize>);
+type Pages = Arc<Mutex<HashMap<String, Page>>>;
 
 struct Server {
     url: String,
     pages: Pages,
+    ranges: Arc<Mutex<Vec<usize>>>,
 }
 
 impl Server {
@@ -20,35 +23,47 @@ impl Server {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let pages = Pages::default();
         let served = pages.clone();
+        let ranges = Arc::<Mutex<Vec<usize>>>::default();
+        let asked = ranges.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let request = lines.next().unwrap().unwrap();
+                let mut from = 0;
                 for line in lines {
-                    if line.unwrap().is_empty() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
                         break;
+                    }
+                    if let Some(range) = line.strip_prefix("range: bytes=") {
+                        from = range.trim_end_matches('-').parse().unwrap();
+                        asked.lock().unwrap().push(from);
                     }
                 }
                 let path = request.split(' ').nth(1).unwrap();
                 let page = served.lock().unwrap().get(path).cloned();
-                let (status, (mime, body)) = match page {
+                let (status, (mime, body, cut)) = match page {
+                    Some(page) if from > 0 => ("206 Partial Content", page),
                     Some(page) => ("200 OK", page),
-                    None => ("404 Not Found", ("text/plain".into(), vec![])),
+                    None => ("404 Not Found", ("text/plain".into(), vec![], None)),
                 };
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nETag: \"1\"\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n",
+                    body.len() - from,
+                    body.len().saturating_sub(1),
+                    body.len(),
                 );
+                let end = cut.map_or(body.len(), |cut| (from + cut).min(body.len()));
                 let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&body);
+                let _ = stream.write_all(&body[from..end]);
             }
         });
-        Self { url, pages }
+        Self { url, pages, ranges }
     }
 
     fn serve(&self, path: &str, mime: &str, body: impl Into<Vec<u8>>) {
-        let page = (mime.to_owned(), body.into());
+        let page = (mime.to_owned(), body.into(), None);
         self.pages.lock().unwrap().insert(path.into(), page);
     }
 
@@ -218,5 +233,98 @@ fn streams_and_plays_a_file() {
     wait("the downloaded file", || playing(two));
     assert!(engine.library().episode(one).unwrap().unwrap().played);
     engine.player().shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn resumes_a_download_that_breaks() {
+    let dir = temp_dir("resume");
+    let server = Server::start();
+    server.serve_feed(&["one"]);
+    let body: Vec<u8> = (0..500_000u32).map(|i| (i % 251) as u8).collect();
+    let page = ("audio/mpeg".to_owned(), body.clone(), Some(200_000));
+    server.pages.lock().unwrap().insert("/one.mp3".into(), page);
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let id = rt
+        .block_on(engine.subscribe(format!("{}/feed", server.url)))
+        .unwrap();
+    let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
+    engine.download(episode);
+    wait("the download", || {
+        let download = engine.library().download(episode).unwrap().unwrap();
+        download.state == DownloadState::Done
+    });
+    let file = dir.join("audio").join(format!("{}.mp3", episode.0));
+    assert!(std::fs::read(&file).unwrap() == body);
+    assert!(!server.ranges.lock().unwrap().is_empty());
+
+    engine.change(|library| library.change_settings(|s| s.delete_played = true));
+    engine.set_played(episode, true);
+    assert!(!file.exists());
+    assert!(engine.library().download(episode).unwrap().is_none());
+    let left = std::fs::read_dir(dir.join("audio")).unwrap().count();
+    assert_eq!(left, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn imports_and_exports_subscriptions() {
+    let dir = temp_dir("opml");
+    let server = Server::start();
+    server.serve_feed(&["one"]);
+    let engine = Engine::start(&dir).unwrap();
+    let mut notices = engine.notices();
+    let feed = format!("{}/feed", server.url);
+    let missing = format!("{}/none", server.url);
+    engine.import(&opml::write([("A", &*feed), ("B", &*missing)]));
+    let mut last = None;
+    wait("the import", || engine.library().log().unwrap().len() == 1);
+    wait("the podcast", || {
+        engine.library().podcasts().unwrap().len() == 1
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    while let Ok(notice) = notices.try_recv() {
+        last = Some(notice);
+    }
+    let last = last.unwrap();
+    assert!(last.is_error && last.text.starts_with("Imported 1 podcast, 1 failed"));
+    assert_eq!(opml::read(&engine.export().unwrap()).unwrap(), [feed]);
+
+    server.serve_feed(&["one", "two"]);
+    let id = engine.library().podcasts().unwrap()[0].podcast.id;
+    assert_eq!(engine.refresh_in_background(), ["Show: two"]);
+    assert!(engine.refresh_in_background().is_empty());
+    server.serve_feed(&["one", "two", "three"]);
+    engine.change(|library| library.change_podcast(id, |p| p.arrivals = Arrivals::Nowhere));
+    assert!(engine.refresh_in_background().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fetches_chapters_when_asked() {
+    let dir = temp_dir("chapters");
+    let server = Server::start();
+    let url = &server.url;
+    server.serve(
+        "/feed",
+        "application/rss+xml",
+        format!(
+            r#"<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title><link>{url}</link><description>d</description><item><title>a</title><guid>a</guid><enclosure url="{url}/a.mp3" type="audio/mpeg"/><podcast:chapters url="{url}/a.json" type="application/json+chapters"/></item></channel></rss>"#
+        ),
+    );
+    let json = r#"{"chapters":[{"startTime":0,"title":"Intro"},{"startTime":5,"title":"Rest"}]}"#;
+    server.serve("/a.json", "application/json+chapters", json);
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let id = rt
+        .block_on(engine.subscribe(format!("{url}/feed")))
+        .unwrap();
+    let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
+    engine.load_chapters(episode);
+    wait("the chapters", || {
+        let list = engine.library().chapters(episode).unwrap().unwrap();
+        list.chapters.len() == 2
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

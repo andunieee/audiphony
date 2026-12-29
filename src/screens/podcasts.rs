@@ -16,6 +16,7 @@ impl Component for PodcastsScreen {
         let wide = use_wide();
         let podcasts = loaded(engine.library().podcasts());
         let mut buttons = vec![
+            icon_button(lucide::search(), colors().text, || open(Route::Episodes)).into_element(),
             icon_button(lucide::plus(), colors().text, || open(Route::Add)).into_element(),
             RefreshButton.into_element(),
         ];

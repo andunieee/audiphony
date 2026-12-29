@@ -4,7 +4,7 @@ use crate::{
     app::{Route, open},
     engine::Engine,
     fmt,
-    library::EpisodeView,
+    library::{EpisodeView, Move},
     player::{Command, Status},
     store::{DownloadState, EpisodeId},
     ui::*,
@@ -18,6 +18,7 @@ const NARROW_HEIGHT: f32 = 114.;
 pub enum ListKind {
     Inbox,
     Podcast,
+    Episodes,
     Queue,
     Downloads,
     History,
@@ -120,6 +121,9 @@ impl Component for EpisodeRow {
 /// `Show · 3 Jan · 25 min left`.
 pub fn summary(view: &EpisodeView, with_podcast: bool) -> String {
     let mut parts = vec![];
+    if view.favorite {
+        parts.push("★".into());
+    }
     if with_podcast {
         parts.push(view.podcast.clone());
     }
@@ -157,11 +161,17 @@ impl Component for Buttons {
         let mut buttons = vec![];
         match self.kind {
             ListKind::Queue => {
+                buttons.push(act(lucide::arrow_up_to_line(), |engine, id| {
+                    engine.change(|library| library.move_in_queue(id, Move::Top))
+                }));
                 buttons.push(act(lucide::arrow_up(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, true))
+                    engine.change(|library| library.move_in_queue(id, Move::Up))
                 }));
                 buttons.push(act(lucide::arrow_down(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, false))
+                    engine.change(|library| library.move_in_queue(id, Move::Down))
+                }));
+                buttons.push(act(lucide::arrow_down_to_line(), |engine, id| {
+                    engine.change(|library| library.move_in_queue(id, Move::Bottom))
                 }));
                 buttons.push(act(lucide::x(), |engine, id| {
                     engine.change(|library| library.unqueue(id))

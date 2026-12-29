@@ -111,6 +111,7 @@ enum Wake {
     Load(u64, Track),
     Seek(u64),
     Speed(f64),
+    Boost(u8),
     Pause(bool),
     Stop,
     Events,
@@ -194,6 +195,7 @@ impl Backend for Mpv {
             (clock.at, clock.duration) = (None, None);
         }
         self.set_speed(track.speed);
+        self.set_boost(track.boost_db);
         let _ = self.tx.send(Wake::Load(ticket, track));
     }
 
@@ -218,6 +220,10 @@ impl Backend for Mpv {
         clock.speed = speed;
         drop(clock);
         let _ = self.tx.send(Wake::Speed(speed));
+    }
+
+    fn set_boost(&self, db: u8) {
+        let _ = self.tx.send(Wake::Boost(db));
     }
 
     fn pause(&self, paused: bool) {
@@ -307,6 +313,11 @@ impl Worker {
                 Wake::Pause(paused) => self.set_flag("pause", paused),
                 Wake::Seek(ms) => self.command(0, &["seek", &seconds(ms), "absolute+exact"]),
                 Wake::Speed(speed) => self.set_double("speed", speed),
+                Wake::Boost(0) => self.set_string("af", ""),
+                Wake::Boost(db) => self.set_string(
+                    "af",
+                    &format!("lavfi=[volume={db}dB,alimiter=level=disabled]"),
+                ),
                 Wake::Stop => {
                     (loading, playing) = (0, 0);
                     self.command(0, &["stop"]);
@@ -383,7 +394,7 @@ impl Worker {
     fn set_string(&self, name: &str, value: &str) {
         let (name, value) = (CString::new(name).unwrap(), CString::new(value).unwrap());
         let mut ptr = value.as_ptr();
-        unsafe {
+        let code = unsafe {
             (self.lib.set_property)(
                 self.mpv,
                 name.as_ptr(),
@@ -391,6 +402,9 @@ impl Worker {
                 &mut ptr as *mut *const c_char as *mut c_void,
             )
         };
+        if code < 0 {
+            log::warn!("mpv refused {name:?} {value:?}: {}", self.lib.error(code));
+        }
     }
 
     fn set_double(&self, name: &str, value: f64) {

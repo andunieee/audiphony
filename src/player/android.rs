@@ -37,7 +37,7 @@ impl Backend for Service {
                 activity,
                 jni_str!("playerLoad"),
                 jni_sig!(
-                    "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JF)V"
+                    "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JFI)V"
                 ),
                 &[
                     (ticket as jlong).into(),
@@ -47,6 +47,7 @@ impl Backend for Service {
                     (&cover).into(),
                     (track.start_ms as jlong).into(),
                     (track.speed as f32).into(),
+                    jint::from(track.boost_db).into(),
                 ],
             )?;
             Ok(())
@@ -84,6 +85,18 @@ impl Backend for Service {
                 jni_str!("playerSpeed"),
                 jni_sig!("(F)V"),
                 &[(speed as f32).into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn set_boost(&self, db: u8) {
+        with_activity(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("playerBoost"),
+                jni_sig!("(I)V"),
+                &[jint::from(db).into()],
             )?;
             Ok(())
         });
@@ -145,7 +158,8 @@ pub extern "system" fn Java_dev_podmaster_app_PlaybackService_nativeControl(
         0 => Command::Toggle,
         1 => Command::Next,
         2 => Command::Stop,
-        3 => Command::SeekBy(value),
+        3 => Command::Back,
+        4 => Command::Forward,
         _ => Command::SeekTo(value.max(0) as u64),
     });
 }

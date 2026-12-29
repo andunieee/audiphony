@@ -13,7 +13,10 @@ use std::{
 use anyhow::Result;
 use tokio::sync::watch;
 
-use crate::{library::Library, store::*};
+use crate::{
+    library::{Library, now},
+    store::*,
+};
 
 const TICK: Duration = Duration::from_millis(500);
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -27,6 +30,14 @@ pub enum Status {
     Loading,
     Playing,
     Paused,
+}
+
+/// When to stop by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    /// Milliseconds of playing left.
+    After(u64),
+    EpisodeEnd,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +57,7 @@ pub struct PlayerState {
     pub duration_ms: Option<u64>,
     /// Percent.
     pub speed: u16,
+    pub sleep: Option<Sleep>,
     pub error: Option<String>,
 }
 
@@ -73,6 +85,7 @@ pub struct Track {
     pub cover: Option<PathBuf>,
     pub start_ms: u64,
     pub speed: f64,
+    pub boost_db: u8,
 }
 
 pub trait Backend: Send {
@@ -80,6 +93,7 @@ pub trait Backend: Send {
     fn pause(&self, paused: bool);
     fn seek(&self, ms: u64);
     fn set_speed(&self, speed: f64);
+    fn set_boost(&self, db: u8);
     fn stop(&self);
     fn position(&self) -> Option<u64>;
     fn duration(&self) -> Option<u64>;
@@ -91,11 +105,17 @@ pub enum Command {
     Next,
     Stop,
     SeekTo(u64),
-    SeekBy(i64),
+    /// Skip by what the settings say.
+    Back,
+    Forward,
+    Sleep(Option<Sleep>),
     /// The speed or whether the episode still exists may have changed.
     Reload,
     Update(u64, Update),
     Shutdown(mpsc::Sender<()>),
+    /// Answers once everything sent before is handled.
+    #[cfg(test)]
+    Sync(mpsc::Sender<()>),
 }
 
 type StartBackend = Box<dyn Fn() -> Result<Box<dyn Backend>, String> + Send>;
@@ -112,6 +132,7 @@ pub struct Surroundings {
     pub audio_dir: PathBuf,
     pub cover: Box<dyn Fn(&str) -> Option<PathBuf> + Send>,
     pub changed: Box<dyn Fn() + Send>,
+    pub played: Box<dyn Fn(EpisodeId) + Send>,
 }
 
 impl Player {
@@ -155,6 +176,9 @@ impl Player {
             real_duration_ms: None,
             sources: VecDeque::new(),
             saved: Instant::now(),
+            ticked: Instant::now(),
+            paused_at: 0,
+            boost_db: 0,
         };
         if let Err(e) = worker.restore() {
             log::warn!("could not restore the player: {e:#}");
@@ -201,6 +225,10 @@ struct Worker {
     /// What else to try if the current source fails.
     sources: VecDeque<String>,
     saved: Instant,
+    ticked: Instant,
+    /// Unix seconds.
+    paused_at: u64,
+    boost_db: u8,
 }
 
 impl Worker {
@@ -219,6 +247,10 @@ impl Worker {
                 }
             };
             self.measure();
+            let ran = std::mem::replace(&mut self.ticked, Instant::now()).elapsed();
+            if self.state.status == Status::Playing {
+                self.count_down(ran);
+            }
             if let Some(Command::Shutdown(done)) = command {
                 self.save();
                 if let Some(backend) = &self.backend {
@@ -265,8 +297,9 @@ impl Worker {
             }
             Command::Next => self.next(),
             Command::Stop => {
-                self.save();
+                self.leave()?;
                 self.clear();
+                self.state.sleep = None;
                 self.around.library.set_current(None)?;
                 (self.around.changed)();
                 Ok(())
@@ -275,11 +308,26 @@ impl Worker {
                 self.seek(ms);
                 Ok(())
             }
-            Command::SeekBy(ms) => {
-                self.seek(self.state.position_ms.saturating_add_signed(ms));
+            Command::Back | Command::Forward => {
+                let settings = self.around.library.settings()?;
+                let at = self.state.position_ms;
+                self.seek(if matches!(command, Command::Back) {
+                    at.saturating_sub(u64::from(settings.back_secs) * 1000)
+                } else {
+                    at + u64::from(settings.forward_secs) * 1000
+                });
+                Ok(())
+            }
+            Command::Sleep(sleep) => {
+                self.state.sleep = sleep;
                 Ok(())
             }
             Command::Reload => self.reload(),
+            #[cfg(test)]
+            Command::Sync(done) => {
+                let _ = done.send(());
+                Ok(())
+            }
             Command::Update(ticket, update) if ticket == self.ticket && self.loaded => {
                 self.update(update)
             }
@@ -312,8 +360,12 @@ impl Worker {
         {
             self.sources.push_front(path.to_string_lossy().into_owned());
         }
+        let podcast = library.podcast(view.episode.podcast)?;
+        self.boost_db = podcast.map_or(0, |p| p.boost_db);
+        self.paused_at = view.listened_at;
         self.state = PlayerState {
             speed: library.speed_of(view.episode.podcast)?,
+            sleep: self.state.sleep,
             now: Some(Now {
                 episode: id,
                 podcast: view.episode.podcast,
@@ -330,10 +382,15 @@ impl Worker {
     }
 
     fn play(&mut self, id: EpisodeId) -> Result<()> {
-        self.save();
+        if self.current() == Some(id) {
+            self.save();
+        } else {
+            self.leave()?;
+        }
         if !self.set_now(id)? {
             return Ok(());
         }
+        self.state.position_ms = self.resume_from()?;
         let library = &self.around.library;
         library.see(id)?;
         library.unqueue(id)?;
@@ -342,6 +399,43 @@ impl Worker {
         self.save();
         (self.around.changed)();
         Ok(())
+    }
+
+    /// Saves the progress, or counts the episode as played if it was about to end.
+    fn leave(&mut self) -> Result<()> {
+        self.save();
+        let (Some(id), Some(duration)) = (self.current(), self.real_duration_ms) else {
+            return Ok(());
+        };
+        let position = self.state.position_ms;
+        let slack = u64::from(self.around.library.settings()?.played_left_secs) * 1000;
+        if slack > 0 && position > duration / 2 && duration - position.min(duration) <= slack {
+            self.around.library.finish(id)?;
+            (self.around.played)(id);
+        }
+        Ok(())
+    }
+
+    /// The longer it was paused, the further back.
+    fn resume_from(&self) -> Result<u64> {
+        let back = match now().saturating_sub(self.paused_at) {
+            _ if !self.around.library.settings()?.rewind => 0,
+            0..=60 => 0,
+            61..=3_600 => 3_000,
+            3_601..=86_400 => 10_000,
+            _ => 20_000,
+        };
+        Ok(self.state.position_ms.saturating_sub(back))
+    }
+
+    fn count_down(&mut self, ran: Duration) {
+        if let Some(Sleep::After(left)) = &mut self.state.sleep {
+            *left = left.saturating_sub(ran.as_millis() as u64);
+            if *left == 0 {
+                self.state.sleep = None;
+                self.set_paused(true);
+            }
+        }
     }
 
     fn load_next_source(&mut self) -> Result<()> {
@@ -374,6 +468,7 @@ impl Worker {
                 cover: now.cover.as_deref().and_then(&self.around.cover),
                 start_ms: self.state.position_ms,
                 speed: f64::from(self.state.speed) / 100.,
+                boost_db: self.boost_db,
             },
         );
         self.loaded = true;
@@ -394,13 +489,24 @@ impl Worker {
         }
         self.ticket += 1;
         (self.loaded, self.ready) = (false, false);
+        self.real_duration_ms = None;
         self.state = PlayerState {
             speed: self.state.speed,
+            sleep: self.state.sleep,
             ..PlayerState::default()
         };
     }
 
     fn set_paused(&mut self, paused: bool) {
+        if paused {
+            self.paused_at = now();
+        } else if self.ready {
+            match self.resume_from() {
+                Ok(from) if from < self.state.position_ms => self.seek(from),
+                Ok(_) => {}
+                Err(e) => log::error!("{e:#}"),
+            }
+        }
         if let Some(backend) = &self.backend {
             backend.pause(paused);
         }
@@ -425,6 +531,7 @@ impl Worker {
             .duration_ms
             .map_or(ms, |duration| ms.min(duration));
         self.state.position_ms = ms;
+        self.paused_at = now();
         match &self.backend {
             Some(backend) if self.ready => backend.seek(ms),
             _ if self.loaded => self.seek_when_ready = Some(ms),
@@ -451,6 +558,13 @@ impl Worker {
                 backend.set_speed(f64::from(speed) / 100.);
             }
         }
+        let boost_db = library.podcast(now.podcast)?.map_or(0, |p| p.boost_db);
+        if boost_db != self.boost_db {
+            self.boost_db = boost_db;
+            if let Some(backend) = self.backend.as_ref().filter(|_| self.loaded) {
+                backend.set_boost(boost_db);
+            }
+        }
         Ok(())
     }
 
@@ -467,6 +581,7 @@ impl Worker {
                 Ok(())
             }
             Update::Paused(paused) => {
+                self.paused_at = now();
                 self.state.status = if paused {
                     Status::Paused
                 } else {
@@ -507,7 +622,12 @@ impl Worker {
         self.around.library.finish(id)?;
         self.clear();
         self.around.library.set_current(None)?;
+        (self.around.played)(id);
         (self.around.changed)();
+        if self.state.sleep == Some(Sleep::EpisodeEnd) {
+            self.state.sleep = None;
+            return Ok(());
+        }
         self.next()
     }
 

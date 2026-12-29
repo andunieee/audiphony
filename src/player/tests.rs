@@ -9,6 +9,7 @@ struct Fake {
     position: Mutex<Option<u64>>,
     duration: Mutex<Option<u64>>,
     speed: Mutex<f64>,
+    boost_db: Mutex<u8>,
 }
 
 impl Backend for Arc<Fake> {
@@ -22,6 +23,9 @@ impl Backend for Arc<Fake> {
     }
     fn set_speed(&self, speed: f64) {
         *self.speed.lock().unwrap() = speed;
+    }
+    fn set_boost(&self, db: u8) {
+        *self.boost_db.lock().unwrap() = db;
     }
     fn stop(&self) {}
     fn position(&self) -> Option<u64> {
@@ -53,6 +57,7 @@ fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
             audio_dir: "/nowhere".into(),
             cover: Box::new(|_| None),
             changed: Box::new(|| {}),
+            played: Box::new(|_| {}),
         },
         Box::new(move || Ok(Box::new(backend.clone()))),
         tx,
@@ -70,16 +75,10 @@ fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
 impl Setup {
     /// The state once everything sent so far is handled.
     fn state(&self) -> PlayerState {
-        let mut state = self.player.state();
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(5));
-            if !state.has_changed().unwrap_or(false) {
-                break;
-            }
-            state.mark_unchanged();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-        state.borrow_and_update().clone()
+        let (tx, rx) = mpsc::channel();
+        self.player.send(Command::Sync(tx));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        self.player.state().borrow().clone()
     }
 
     fn last_load(&self) -> (u64, Track) {
@@ -145,10 +144,10 @@ fn restores_where_it_was_left() {
     let state = s.state();
     assert_eq!((state.status, state.position_ms), (Status::Paused, 42_000));
     assert!(s.fake.loads.lock().unwrap().is_empty());
-    s.player.send(Command::SeekBy(-2_000));
+    s.player.send(Command::Back);
     s.player.send(Command::Toggle);
     s.state();
-    assert_eq!(s.last_load().1.start_ms, 40_000);
+    assert_eq!(s.last_load().1.start_ms, 27_000);
 }
 
 #[test]
@@ -171,4 +170,85 @@ fn forgets_a_removed_episode() {
     s.library.remove_podcast(s.podcast).unwrap();
     s.player.send(Command::Reload);
     assert_eq!(s.state().status, Status::Idle);
+}
+
+#[test]
+fn sleeps_at_the_end_of_the_episode() {
+    let s = setup(|library, ids| library.enqueue(ids[1], false).unwrap());
+    s.player.send(Command::Sleep(Some(Sleep::EpisodeEnd)));
+    s.player.send(Command::Play(s.ids[0]));
+    s.state();
+    s.tell(Update::Loaded);
+    s.tell(Update::Ended);
+    let state = s.state();
+    assert_eq!((state.status, state.sleep), (Status::Idle, None));
+    assert_eq!(s.library.queue_ids().unwrap(), [s.ids[1]]);
+    s.player.send(Command::Toggle);
+    assert_eq!(s.playing(), Some(s.ids[1]));
+}
+
+#[test]
+fn sleeps_after_a_while_of_playing() {
+    let s = setup(|_, _| {});
+    s.player.send(Command::Sleep(Some(Sleep::After(700))));
+    s.player.send(Command::Play(s.ids[0]));
+    s.state();
+    assert_eq!(s.state().sleep, Some(Sleep::After(700)));
+    s.tell(Update::Loaded);
+    assert_eq!(s.state().status, Status::Playing);
+    std::thread::sleep(Duration::from_millis(1_300));
+    let state = s.state();
+    assert_eq!((state.status, state.sleep), (Status::Paused, None));
+}
+
+#[test]
+fn leaving_near_the_end_counts_as_played() {
+    let s = setup(|_, _| {});
+    *s.fake.duration.lock().unwrap() = Some(600_000);
+    let leave_at = |id, ms| {
+        s.player.send(Command::Play(id));
+        s.state();
+        s.tell(Update::Loaded);
+        s.player.send(Command::SeekTo(ms));
+        s.state();
+        s.player.send(Command::Stop);
+        s.state();
+        s.library.episode(id).unwrap().unwrap().played
+    };
+    assert!(!leave_at(s.ids[0], 500_000));
+    assert!(leave_at(s.ids[1], 580_000));
+    s.library
+        .change_settings(|settings| settings.played_left_secs = 0)
+        .unwrap();
+    assert!(!leave_at(s.ids[2], 599_000));
+}
+
+#[test]
+fn goes_back_a_little_after_a_long_pause() {
+    let s = setup(|library, ids| {
+        library.save_progress(ids[0], 100_000, None).unwrap();
+        library
+            .change_listen(ids[0], |listen| listen.last_at -= 7_200)
+            .unwrap();
+        library.save_progress(ids[1], 100_000, None).unwrap();
+    });
+    s.player.send(Command::Play(s.ids[0]));
+    s.state();
+    assert_eq!(s.last_load().1.start_ms, 90_000);
+    s.player.send(Command::Play(s.ids[1]));
+    s.state();
+    assert_eq!(s.last_load().1.start_ms, 100_000);
+}
+
+#[test]
+fn boosts_the_podcasts_that_ask_for_it() {
+    let s = setup(|_, _| {});
+    s.player.send(Command::Play(s.ids[0]));
+    s.state();
+    s.library
+        .change_podcast(s.podcast, |p| p.boost_db = 6)
+        .unwrap();
+    s.player.send(Command::Reload);
+    s.state();
+    assert_eq!(*s.fake.boost_db.lock().unwrap(), 6);
 }

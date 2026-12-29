@@ -1,6 +1,14 @@
 use freya::prelude::*;
 
-use crate::ui::*;
+use crate::{engine::Engine, store::Setting, system, ui::*};
+
+const ENDINGS: [(u16, &str); 5] = [
+    (0, "Off"),
+    (15, "15 s"),
+    (30, "30 s"),
+    (60, "1 min"),
+    (120, "2 min"),
+];
 
 #[derive(PartialEq)]
 pub struct SettingsScreen;
@@ -8,19 +16,143 @@ pub struct SettingsScreen;
 impl Component for SettingsScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        let speed = loaded(engine.library().speed());
+        let settings = loaded(engine.library().settings());
+        let ending = ENDINGS
+            .iter()
+            .position(|(secs, _)| *secs == settings.played_left_secs);
+        let mut content = vec![
+            setting(
+                "Playback speed",
+                "For podcasts without a speed of their own",
+                speed_stepper(settings.speed, set(&engine, |s, speed| s.speed = speed)),
+            )
+            .into_element(),
+            setting(
+                "Skip back",
+                "",
+                skip_stepper(
+                    settings.back_secs,
+                    set(&engine, |s, secs| s.back_secs = secs),
+                ),
+            )
+            .into_element(),
+            setting(
+                "Skip forward",
+                "",
+                skip_stepper(
+                    settings.forward_secs,
+                    set(&engine, |s, secs| s.forward_secs = secs),
+                ),
+            )
+            .into_element(),
+            setting(
+                "Rewind when resuming",
+                "3 to 20 seconds, the longer it was paused",
+                toggle(settings.rewind, set(&engine, |s, on| s.rewind = on)),
+            )
+            .into_element(),
+            choice(
+                "Count as played",
+                "When you leave an episode this close to its end",
+                &ENDINGS.map(|(_, name)| name),
+                ending,
+                set(&engine, |s, i: usize| s.played_left_secs = ENDINGS[i].0),
+            )
+            .into_element(),
+            setting(
+                "Delete downloads once played",
+                "Favorites are kept",
+                toggle(
+                    settings.delete_played,
+                    set(&engine, |s, on| s.delete_played = on),
+                ),
+            )
+            .into_element(),
+        ];
+        #[cfg(target_os = "android")]
+        content.push(
+            setting(
+                "Notify of new episodes",
+                "Checked about every hour",
+                toggle(settings.notify, {
+                    let set = set(&engine, |s: &mut Setting, on| s.notify = on);
+                    move |on| {
+                        set(on);
+                        if on {
+                            crate::android::call_activity(jni::jni_str!("askToNotify"));
+                        }
+                    }
+                }),
+            )
+            .into_element(),
+        );
+        content.push(subscriptions(&engine).into_element());
         rect()
             .expanded()
+            .content(Content::flex())
             .child(header("Settings", !use_wide(), vec![]))
-            .child(page(vec![
-                setting(
-                    "Playback speed",
-                    "For podcasts without a speed of their own",
-                    speed_stepper(speed, move |speed| {
-                        engine.change(|library| library.set_speed(speed))
-                    }),
-                )
-                .into_element(),
-            ]))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(page(content)),
+            )
     }
+}
+
+fn set<T: 'static>(
+    engine: &Engine,
+    set: fn(&mut Setting, T),
+) -> impl Fn(T) + Clone + 'static + use<T> {
+    let engine = engine.clone();
+    move |value| engine.change(|library| library.change_settings(|s| set(s, value)))
+}
+
+fn subscriptions(engine: &Engine) -> Rect {
+    let (importer, exporter) = (engine.clone(), engine.clone());
+    let import = move || {
+        let engine = importer.clone();
+        spawn(async move {
+            match system::pick_text().await {
+                Some(Ok(text)) => engine.import(&text),
+                Some(Err(e)) => engine.notice(format!("{e:#}"), true),
+                None => {}
+            }
+        });
+    };
+    let export = move || {
+        let engine = exporter.clone();
+        spawn(async move {
+            let done = match engine.export() {
+                Ok(text) => system::save_text("podmaster.opml", text).await,
+                Err(e) => Some(Err(e)),
+            };
+            match done {
+                Some(Ok(())) => engine.notice("Subscriptions exported", false),
+                Some(Err(e)) => engine.notice(format!("{e:#}"), true),
+                None => {}
+            }
+        });
+    };
+    let colors = colors();
+    rect()
+        .width(Size::fill())
+        .padding(16.)
+        .spacing(12.)
+        .corner_radius(16.)
+        .background(colors.surface)
+        .child(line("Subscriptions", 15., colors.text))
+        .child(
+            label()
+                .font_size(13.)
+                .color(colors.dim)
+                .text("As an OPML file, which other podcast apps read and write"),
+        )
+        .child(
+            rect()
+                .horizontal()
+                .spacing(10.)
+                .child(text_button("Import", false, import))
+                .child(text_button("Export", false, export)),
+        )
 }

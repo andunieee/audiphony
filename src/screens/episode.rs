@@ -1,10 +1,14 @@
-use freya::prelude::*;
+use freya::{icons::lucide, prelude::*};
 
+use super::chapters::Chapters;
 use super::row::{DownloadButton, PlayButton, QueueButton, summary};
 use crate::{
     app::{Route, open},
+    engine::Engine,
     fmt,
+    library::EpisodeView,
     store::{DownloadState, EpisodeId, NotesFormat},
+    system,
     ui::*,
 };
 
@@ -23,6 +27,7 @@ impl Component for EpisodeScreen {
             if unseen {
                 engine.change(|library| library.see(id));
             }
+            engine.load_chapters(id);
         });
         let Some(view) = loaded(engine.library().episode(id)) else {
             return rect()
@@ -54,6 +59,8 @@ impl Component for EpisodeScreen {
                     .child(line(view.podcast.clone(), 15., colors.text))
                     .child(line(summary(&view, false), 13., colors.dim)),
             );
+        let favorite = view.favorite;
+        let star = engine.clone();
         let mark = engine.clone();
         let remove = engine.clone();
         let buttons = rect()
@@ -64,6 +71,11 @@ impl Component for EpisodeScreen {
             .child(PlayButton { id })
             .child(QueueButton { view: view.clone() })
             .child(DownloadButton { view: view.clone() })
+            .child(icon_button(
+                lucide::star(),
+                if favorite { ACCENT } else { colors.dim },
+                move || star.change(|library| library.set_favorite(id, !favorite)),
+            ))
             .child(text_button(
                 if played {
                     "Mark as unplayed"
@@ -71,7 +83,7 @@ impl Component for EpisodeScreen {
                     "Mark as played"
                 },
                 false,
-                move || mark.change(|library| library.set_played(id, !played)),
+                move || mark.set_played(id, !played),
             ));
 
         let mut content = vec![
@@ -83,6 +95,7 @@ impl Component for EpisodeScreen {
                 .into_element(),
             buttons.into_element(),
         ];
+        content.push(links(&engine, &view).into_element());
         match download {
             Some(DownloadState::Done) => content.push(
                 text_button("Delete the download", false, move || {
@@ -99,6 +112,7 @@ impl Component for EpisodeScreen {
             ),
             _ => {}
         }
+        content.push(Chapters { episode: id }.into_element());
         if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
             content.push(
                 SelectableText::new()
@@ -120,4 +134,24 @@ impl Component for EpisodeScreen {
                     .child(page(content)),
             )
     }
+}
+
+/// The page of the episode, and a way to pass it on.
+fn links(engine: &Engine, view: &EpisodeView) -> Rect {
+    let page = view.episode.link.clone();
+    let shared = (page.clone()).or_else(|| view.episode.audio.first().map(|a| a.url.clone()));
+    let (engine, title) = (engine.clone(), view.episode.title.clone());
+    rect()
+        .horizontal()
+        .spacing(8.)
+        .map(page, |el, page| {
+            el.child(text_button("Open page", false, move || {
+                system::open_url(&page)
+            }))
+        })
+        .map(shared, |el, url| {
+            el.child(text_button("Share", false, move || {
+                system::share(&engine, &title, &url)
+            }))
+        })
 }

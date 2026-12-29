@@ -90,9 +90,33 @@ pub struct QueueScreen;
 impl Component for QueueScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
+        let colors = colors();
+        let mut clearing = use_state(|| false);
+        let episodes = loaded(engine.library().queue());
+        let mut buttons = vec![];
+        if !episodes.is_empty() {
+            let left = fmt::length(loaded(engine.library().queue_left_ms()));
+            buttons.push(line(format!("{left} left"), 13., colors.dim).into_element());
+            if clearing() {
+                let engine = engine.clone();
+                buttons.push(
+                    text_button("Clear the queue", true, move || {
+                        clearing.set(false);
+                        engine.change(|library| library.clear_queue())
+                    })
+                    .into_element(),
+                );
+            }
+            let glyph = if clearing() {
+                lucide::x()
+            } else {
+                lucide::trash_2()
+            };
+            buttons.push(icon_button(glyph, colors.text, move || clearing.toggle()).into_element());
+        }
         list(
-            header("Queue", false, vec![]),
-            loaded(engine.library().queue()),
+            header("Queue", false, buttons),
+            episodes,
             ListKind::Queue,
             "The queue is empty. What you add to it plays after the current episode.",
         )

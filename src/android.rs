@@ -3,23 +3,40 @@
 use std::{
     cell::Cell,
     ffi::c_void,
+    path::Path,
     sync::{
-        OnceLock,
+        Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use freya::prelude::{LaunchHandle, RendererContext, State, WritableUtils, use_state};
-use jni::{Env, JavaVM, jni_sig, objects::JObject, strings::JNIStr};
+use jni::{
+    Env, EnvUnowned, JavaVM, jni_sig,
+    objects::{JClass, JObject, JString},
+    strings::JNIStr,
+};
 use winit::platform::android::activity::AndroidApp;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 static HANDLE: OnceLock<LaunchHandle> = OnceLock::new();
 
+use crate::engine::Engine;
+
+/// The background refresh and the app can share a process, and the database opens only once.
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static DARK: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static DARK_STATE: Cell<Option<State<bool>>> = const { Cell::new(None) };
+}
+
+pub fn engine_in(dir: &Path) -> anyhow::Result<Engine> {
+    let mut engine = ENGINE.lock().unwrap();
+    if let Some(engine) = &*engine {
+        return Ok(engine.clone());
+    }
+    Ok(engine.insert(Engine::start(dir)?).clone())
 }
 
 pub fn install_app(app: AndroidApp) {
@@ -87,4 +104,36 @@ pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeSetDark(
             state.set_if_modified(dark);
         }
     });
+}
+
+/// Gives the new episodes to notify of, one per line.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_podmaster_app_RefreshJob_nativeRefresh<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+) -> JString<'local> {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JString<'local>> {
+        let dir = dir.try_to_string(env)?;
+        let news = match engine_in(Path::new(&dir)) {
+            Ok(engine) => engine.refresh_in_background(),
+            Err(e) => {
+                log::error!("no refresh in the background: {e:#}");
+                vec![]
+            }
+        };
+        env.new_string(news.join("\n"))
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// The user is looking at the app, so nothing in it is news.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeForgetNews(
+    _env: *mut c_void,
+    _this: *mut c_void,
+) {
+    if let Some(engine) = ENGINE.lock().unwrap().as_ref() {
+        engine.take_news();
+    }
 }

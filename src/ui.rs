@@ -293,25 +293,142 @@ pub fn segmented(options: &[&str], picked: usize, on_pick: impl Into<EventHandle
         }))
 }
 
+/// Choices that wrap into as many lines as they need.
+pub fn chips(
+    options: &[impl AsRef<str>],
+    picked: Option<usize>,
+    on_pick: impl Into<EventHandler<usize>>,
+) -> Rect {
+    let colors = colors();
+    let on_pick = on_pick.into();
+    rect()
+        .horizontal()
+        .width(Size::fill())
+        .content(Content::wrap_spacing(8.))
+        .spacing(8.)
+        .children(options.iter().enumerate().map(|(i, text)| {
+            let on_pick = on_pick.clone();
+            let selected = picked == Some(i);
+            rect()
+                .key(i)
+                .padding((8., 14.))
+                // Without it the last one of a line shrinks instead of going to the next.
+                .min_width(Size::px(28. + 7.5 * text.as_ref().chars().count() as f32))
+                .center()
+                .corner_radius(16.)
+                .background(if selected { ACCENT } else { colors.raised })
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |_| on_pick.call(i))
+                .child(line(
+                    text.as_ref(),
+                    13.,
+                    if selected { Color::WHITE } else { colors.text },
+                ))
+                .into_element()
+        }))
+}
+
+/// A titled card with [chips].
+pub fn choice(
+    title: &str,
+    detail: &str,
+    options: &[&str],
+    picked: Option<usize>,
+    on_pick: impl Into<EventHandler<usize>>,
+) -> Rect {
+    let colors = colors();
+    rect()
+        .width(Size::fill())
+        .padding(16.)
+        .spacing(12.)
+        .corner_radius(16.)
+        .background(colors.surface)
+        .child(titles(title, detail))
+        .child(chips(options, picked, on_pick))
+}
+
+pub fn toggle(on: bool, on_change: impl Fn(bool) + 'static) -> Rect {
+    let colors = colors();
+    rect()
+        .horizontal()
+        .width(Size::px(46.))
+        .height(Size::px(28.))
+        .padding(4.)
+        .corner_radius(14.)
+        .main_align(if on {
+            Alignment::end()
+        } else {
+            Alignment::start()
+        })
+        .background(if on { ACCENT } else { colors.raised })
+        .cursor(CursorIcon::Pointer)
+        .on_press(move |_| on_change(!on))
+        .child(
+            rect()
+                .width(Size::px(20.))
+                .height(Size::px(20.))
+                .corner_radius(10.)
+                .background(if on { Color::WHITE } else { colors.dim }),
+        )
+}
+
+const SKIPS: [u16; 9] = [5, 10, 15, 20, 30, 45, 60, 90, 120];
+
+pub fn skip_stepper(secs: u16, on_change: impl Fn(u16) + Clone + 'static) -> Rect {
+    let less = SKIPS.into_iter().rev().find(|s| *s < secs);
+    let more = SKIPS.into_iter().find(|s| *s > secs);
+    stepper(
+        format!("{secs} s"),
+        less.unwrap_or(secs),
+        more.unwrap_or(secs),
+        on_change,
+    )
+}
+
 pub fn speed_stepper(speed: u16, on_change: impl Fn(u16) + Clone + 'static) -> Rect {
+    stepper(
+        fmt::speed(speed),
+        speed.saturating_sub(SPEED_STEP).max(SPEED_MIN),
+        (speed + SPEED_STEP).min(SPEED_MAX),
+        on_change,
+    )
+}
+
+fn stepper(text: String, less: u16, more: u16, on_change: impl Fn(u16) + Clone + 'static) -> Rect {
     let colors = colors();
     let step = |glyph: Bytes, to: u16| {
         let on_change = on_change.clone();
         round_button(glyph, 36., colors.text, colors.raised, move || {
-            on_change(to.clamp(SPEED_MIN, SPEED_MAX))
+            on_change(to)
         })
     };
     rect()
         .horizontal()
         .cross_align(Alignment::center())
-        .child(step(lucide::minus(), speed.saturating_sub(SPEED_STEP)))
+        .child(step(lucide::minus(), less))
         .child(
             rect()
-                .width(Size::px(76.))
+                .width(Size::px(70.))
                 .center()
-                .child(line(fmt::speed(speed), 17., colors.text).font_weight(FontWeight::BOLD)),
+                .child(line(text, 17., colors.text).font_weight(FontWeight::BOLD)),
         )
-        .child(step(lucide::plus(), speed + SPEED_STEP))
+        .child(step(lucide::plus(), more))
+}
+
+fn titles(title: &str, detail: &str) -> Rect {
+    let colors = colors();
+    rect()
+        .width(Size::fill())
+        .spacing(3.)
+        .child(line(title, 15., colors.text))
+        .maybe(!detail.is_empty(), |el| {
+            el.child(
+                label()
+                    .font_size(13.)
+                    .color(colors.dim)
+                    .text(detail.to_owned()),
+            )
+        })
 }
 
 /// A titled row with a control at its end.
@@ -326,18 +443,7 @@ pub fn setting(title: &str, detail: &str, control: impl Into<Element>) -> Rect {
         .spacing(12.)
         .corner_radius(16.)
         .background(colors.surface)
-        .child(
-            rect()
-                .width(Size::flex(1.))
-                .spacing(3.)
-                .child(line(title, 15., colors.text))
-                .child(
-                    label()
-                        .font_size(13.)
-                        .color(colors.dim)
-                        .text(detail.to_owned()),
-                ),
-        )
+        .child(rect().width(Size::flex(1.)).child(titles(title, detail)))
         .child(control)
 }
 
@@ -364,6 +470,34 @@ pub fn command_button(
     round_button(glyph, size, colors().text, Color::TRANSPARENT, move || {
         engine.player().send(command())
     })
+}
+
+/// Skips back or forward by what the settings say, which it shows.
+pub fn skip_button(engine: &Engine, back: bool, size: f32) -> Rect {
+    let colors = colors();
+    let settings = loaded(engine.library().settings());
+    let (glyph, secs) = if back {
+        (lucide::rotate_ccw(), settings.back_secs)
+    } else {
+        (lucide::rotate_cw(), settings.forward_secs)
+    };
+    let engine = engine.clone();
+    rect()
+        .width(Size::px(size))
+        .height(Size::px(size))
+        .center()
+        .spacing(2.)
+        .cursor(CursorIcon::Pointer)
+        .on_press(move |e: Event<PressEventData>| {
+            e.stop_propagation();
+            engine.player().send(if back {
+                Command::Back
+            } else {
+                Command::Forward
+            })
+        })
+        .child(icon(glyph, size * 0.48, colors.text))
+        .child(line(secs.to_string(), 10., colors.dim))
 }
 
 /// The seekable position, with the times at its ends.

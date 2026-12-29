@@ -1,19 +1,41 @@
 package dev.podmaster.app
 
+import android.Manifest
 import android.app.NativeActivity
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import kotlin.concurrent.thread
+
+private const val PICK_FILE = 1
+private const val SAVE_FILE = 2
+private const val MAX_FILE_BYTES = 16 * 1024 * 1024
 
 /** The `player*` methods and [leave] are called from Rust. */
 class MainActivity : NativeActivity() {
+    companion object {
+        @Volatile
+        var visible = false
+            private set
+    }
+
+    private var saving = ""
+
     private external fun nativeSetInsets(
         left: Float,
         top: Float,
@@ -23,6 +45,10 @@ class MainActivity : NativeActivity() {
     )
 
     private external fun nativeSetDark(dark: Boolean)
+
+    private external fun nativeForgetNews()
+
+    private external fun nativeFileDone(ok: Boolean, text: String?)
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +88,8 @@ class MainActivity : NativeActivity() {
             insets
         }
 
+        RefreshJob.schedule(this)
+
         window.decorView.post {
             findSurface(window.decorView)?.apply {
                 isFocusable = true
@@ -91,6 +119,19 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        nativeForgetNews()
+        getSystemService(NotificationManager::class.java).cancel(NEWS_NOTIFICATION)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        nativeForgetNews()
+        visible = false
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         // winit builds one event loop per process: the next launch needs a new one.
@@ -101,6 +142,93 @@ class MainActivity : NativeActivity() {
 
     fun leave() = runOnUiThread { moveTaskToBack(true) }
 
+    fun openUrl(url: String) = runOnUiThread {
+        start(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+
+    fun share(title: String, url: String) = runOnUiThread {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .putExtra(Intent.EXTRA_TEXT, "$title\n$url")
+        start(Intent.createChooser(send, null))
+    }
+
+    private fun start(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No app can open this", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun askToNotify() = runOnUiThread {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(permission), 0)
+            }
+        }
+    }
+
+    fun pickFile() = runOnUiThread {
+        ask(PICK_FILE, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+    }
+
+    fun saveFile(name: String, text: String) = runOnUiThread {
+        saving = text
+        ask(
+            SAVE_FILE,
+            Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, name),
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ask(request: Int, intent: Intent) {
+        try {
+            startActivityForResult(intent, request)
+        } catch (e: ActivityNotFoundException) {
+            nativeFileDone(false, "This device has no file picker")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data?.takeIf { resultCode == RESULT_OK } ?: return nativeFileDone(true, null)
+        val text = saving
+        saving = ""
+        // The file can come from the network.
+        thread {
+            try {
+                nativeFileDone(true, if (requestCode == SAVE_FILE) write(uri, text) else read(uri))
+            } catch (e: Exception) {
+                nativeFileDone(false, e.message ?: "Android could not open the file")
+            }
+        }
+    }
+
+    private fun write(uri: Uri, text: String): String {
+        contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
+        return ""
+    }
+
+    private fun read(uri: Uri): String {
+        val out = ByteArrayOutputStream()
+        contentResolver.openInputStream(uri)!!.use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                if (out.size() > MAX_FILE_BYTES) throw IOException("The file is too large")
+            }
+        }
+        return out.toString("UTF-8")
+    }
+
     fun playerLoad(
         ticket: Long,
         source: String,
@@ -109,8 +237,9 @@ class MainActivity : NativeActivity() {
         cover: String,
         startMs: Long,
         speed: Float,
+        boostDb: Int,
     ) = runOnUiThread {
-        PlaybackService.load(this, Track(ticket, source, title, artist, cover, startMs), speed)
+        PlaybackService.load(this, Track(ticket, source, title, artist, cover, startMs), speed, boostDb)
     }
 
     fun playerPause(paused: Boolean) = runOnUiThread { PlaybackService.pause(paused) }
@@ -118,6 +247,8 @@ class MainActivity : NativeActivity() {
     fun playerSeek(ms: Long) = runOnUiThread { PlaybackService.seek(ms) }
 
     fun playerSpeed(speed: Float) = runOnUiThread { PlaybackService.speed(speed) }
+
+    fun playerBoost(db: Int) = runOnUiThread { PlaybackService.boost(db) }
 
     fun playerStop() = runOnUiThread { PlaybackService.stop() }
 

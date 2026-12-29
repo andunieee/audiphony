@@ -1,6 +1,11 @@
-use freya::{clipboard::Clipboard, prelude::*, router::RouterContext};
+use freya::{clipboard::Clipboard, icons::lucide, prelude::*, router::RouterContext};
 
-use crate::{app::Route, ui::*};
+use crate::{
+    app::{Route, open},
+    feed::{is_address, search::Found},
+    store::Source,
+    ui::*,
+};
 
 #[derive(PartialEq)]
 pub struct AddScreen;
@@ -9,50 +14,66 @@ impl Component for AddScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
         let colors = colors();
-        let mut address = use_state(String::new);
+        let mut input = use_state(String::new);
         let mut busy = use_state(|| false);
         let mut error = use_state(|| None::<String>);
+        let mut found = use_state(|| None::<Vec<Found>>);
 
-        let subscribe = move || {
-            if *busy.peek() {
+        let submit = move || {
+            let text = input.peek().trim().to_owned();
+            if *busy.peek() || text.is_empty() {
                 return;
             }
             busy.set(true);
             error.set(None);
             let engine = engine.clone();
-            let input = address.peek().clone();
             spawn(async move {
-                match engine.subscribe(input).await {
-                    Ok(id) => RouterContext::get().replace(Route::Podcast { id: id.0 }),
-                    Err(e) => error.set(Some(format!("{e:#}"))),
+                if is_address(&text) {
+                    match engine.subscribe(text).await {
+                        Ok(id) => {
+                            subscribed();
+                            RouterContext::get().replace(Route::Podcast { id: id.0 })
+                        }
+                        Err(e) => error.set(Some(format!("{e:#}"))),
+                    }
+                } else {
+                    match engine.search(text).await {
+                        Ok(results) => found.set(Some(results)),
+                        Err(e) => error.set(Some(format!("{e:#}"))),
+                    }
                 }
                 busy.set(false);
             });
         };
-        let mut submit = subscribe.clone();
+        let mut on_submit = submit.clone();
+        let button = if is_address(&input.read()) {
+            "Subscribe"
+        } else {
+            "Search"
+        };
 
         let mut content = vec![
             label()
                 .font_size(14.)
                 .color(colors.dim)
-                .text("Paste the address of an RSS feed.")
+                .text("Search Apple Podcasts and fyyd, or paste the address of an RSS feed.")
                 .into_element(),
-            Input::new(address)
-                .placeholder("https://example.com/feed.xml")
+            Input::new(input)
+                .placeholder("Name or https://example.com/feed.xml")
                 .auto_focus(true)
                 .width(Size::fill())
-                .on_submit(move |_| submit())
+                .on_submit(move |_| on_submit())
                 .into_element(),
             rect()
                 .horizontal()
                 .spacing(10.)
                 .cross_align(Alignment::center())
-                .child(text_button("Subscribe", true, subscribe))
+                .child(text_button(button, true, submit))
                 .child(text_button("Paste", false, move || {
                     let read = Clipboard::get_text();
                     spawn(async move {
                         if let Ok(text) = read.await {
-                            address.set(text.trim().to_owned());
+                            input.set(text.trim().to_owned());
                         }
                     });
                 }))
@@ -68,9 +89,95 @@ impl Component for AddScreen {
                     .into_element(),
             );
         }
+        if let Some(found) = found.read().as_ref() {
+            if found.is_empty() {
+                content.push(line("Nothing found.", 14., colors.dim).into_element());
+            }
+            content.extend(found.iter().map(|found| {
+                rect()
+                    .key(&found.url)
+                    .width(Size::fill())
+                    .child(FoundRow {
+                        found: found.clone(),
+                    })
+                    .into_element()
+            }));
+        }
         rect()
             .expanded()
+            .content(Content::flex())
             .child(header("Add a podcast", true, vec![]))
-            .child(page(content))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(page(content)),
+            )
+    }
+}
+
+/// Android asks whether the app may notify once there is something to notify of.
+fn subscribed() {
+    #[cfg(target_os = "android")]
+    crate::android::call_activity(jni::jni_str!("askToNotify"));
+}
+
+#[derive(PartialEq)]
+struct FoundRow {
+    found: Found,
+}
+
+impl Component for FoundRow {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let mut busy = use_state(|| false);
+        let url = self.found.url.clone();
+        let have = Source::parse(&url)
+            .and_then(|source| engine.library().podcast_with_key(&source.key()))
+            .ok()
+            .flatten()
+            .map(|podcast| podcast.id.0);
+        let mark = if busy() {
+            CircularLoader::new().size(20.).into_element()
+        } else if have.is_some() {
+            icon(lucide::circle_check(), 22., ACCENT).into_element()
+        } else {
+            icon(lucide::circle_plus(), 22., colors.text).into_element()
+        };
+        let picture = cover(&engine, self.found.image.as_deref(), 52.);
+        rect()
+            .horizontal()
+            .width(Size::fill())
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(14.)
+            .cursor(CursorIcon::Pointer)
+            .on_press(move |_| {
+                if let Some(id) = have {
+                    return open(Route::Podcast { id });
+                }
+                if busy() {
+                    return;
+                }
+                busy.set(true);
+                let (engine, url) = (engine.clone(), url.clone());
+                spawn(async move {
+                    match engine.subscribe(url).await {
+                        Ok(_) => subscribed(),
+                        Err(e) => engine.notice(format!("{e:#}"), true),
+                    }
+                    busy.set(false);
+                });
+            })
+            .child(picture)
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(4.)
+                    .child(line(self.found.title.clone(), 15., colors.text))
+                    .child(line(self.found.author.clone(), 13., colors.dim)),
+            )
+            .child(mark)
     }
 }

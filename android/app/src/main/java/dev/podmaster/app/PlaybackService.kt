@@ -18,6 +18,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
@@ -47,11 +48,10 @@ private const val EVENT_FAILED = 4
 private const val CONTROL_TOGGLE = 0
 private const val CONTROL_NEXT = 1
 private const val CONTROL_STOP = 2
-private const val CONTROL_SEEK_BY = 3
-private const val CONTROL_SEEK_TO = 4
+private const val CONTROL_BACK = 3
+private const val CONTROL_FORWARD = 4
+private const val CONTROL_SEEK_TO = 5
 
-private const val BACK_MS = -15_000L
-private const val FORWARD_MS = 30_000L
 private const val CLOCK_EVERY_MS = 1000L
 
 class Track(
@@ -77,6 +77,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         private var track: Track? = null
         private var paused = false
         private var speed = 1f
+        private var boostDb = 0
 
         @Volatile
         private var clock: Clock? = null
@@ -91,9 +92,10 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         @JvmStatic
         private external fun nativeControl(what: Int, value: Long)
 
-        fun load(context: Context, next: Track, nextSpeed: Float) {
+        fun load(context: Context, next: Track, nextSpeed: Float, nextBoostDb: Int) {
             track = next
             speed = nextSpeed
+            boostDb = nextBoostDb
             paused = false
             clock = null
             duration = -1
@@ -131,6 +133,11 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             running?.applySpeed()
         }
 
+        fun boost(db: Int) {
+            boostDb = db
+            running?.applyBoost()
+        }
+
         fun stop() {
             track = null
             running?.finish()
@@ -144,6 +151,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
+    private var enhancer: LoudnessEnhancer? = null
     private var prepared = false
     private var pausedForFocus = false
     private var noisyRegistered = false
@@ -201,9 +209,9 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
             override fun onStop() = nativeControl(CONTROL_STOP, 0)
 
-            override fun onRewind() = nativeControl(CONTROL_SEEK_BY, BACK_MS)
+            override fun onRewind() = nativeControl(CONTROL_BACK, 0)
 
-            override fun onFastForward() = nativeControl(CONTROL_SEEK_BY, FORWARD_MS)
+            override fun onFastForward() = nativeControl(CONTROL_FORWARD, 0)
 
             override fun onSeekTo(pos: Long) = nativeControl(CONTROL_SEEK_TO, pos)
         })
@@ -212,8 +220,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             "toggle" -> nativeControl(CONTROL_TOGGLE, 0)
-            "back" -> nativeControl(CONTROL_SEEK_BY, BACK_MS)
-            "forward" -> nativeControl(CONTROL_SEEK_BY, FORWARD_MS)
+            "back" -> nativeControl(CONTROL_BACK, 0)
+            "forward" -> nativeControl(CONTROL_FORWARD, 0)
             "next" -> nativeControl(CONTROL_NEXT, 0)
             "stop" -> nativeControl(CONTROL_STOP, 0)
         }
@@ -250,6 +258,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             duration = it.duration.toLong()
             if (track.startMs > 0) it.seekTo(track.startMs, MediaPlayer.SEEK_CLOSEST)
             clock = Clock(track.startMs, SystemClock.elapsedRealtime(), 0f)
+            applyBoost()
             nativeEvent(track.ticket, EVENT_LOADED, "")
             applyPause()
         }
@@ -322,6 +331,17 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
         mark()
         show()
+    }
+
+    private fun applyBoost() {
+        val player = player?.takeIf { prepared } ?: return
+        try {
+            if (enhancer == null && boostDb > 0) enhancer = LoudnessEnhancer(player.audioSessionId)
+            enhancer?.setTargetGain(boostDb * 100)
+            enhancer?.enabled = boostDb > 0
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot play louder", e)
+        }
     }
 
     private fun pauseByItself() {
@@ -437,6 +457,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private fun release() {
         prepared = false
         main.removeCallbacks(tick)
+        enhancer?.release()
+        enhancer = null
         player?.release()
         player = null
     }

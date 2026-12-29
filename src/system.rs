@@ -1,0 +1,159 @@
+//! What the system does for the app: open links, share, read and write files.
+
+use anyhow::Result;
+
+fn is_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Opens a link in the browser. Feeds choose their links, so only web ones.
+pub fn open_url(url: &str) {
+    if is_web(url) {
+        platform::open_url(url);
+    }
+}
+
+pub use platform::{pick_text, save_text, share};
+
+#[cfg(not(target_os = "android"))]
+mod platform {
+    use freya::clipboard::Clipboard;
+
+    use super::*;
+    use crate::engine::Engine;
+
+    pub fn open_url(url: &str) {
+        if let Err(e) = open::that_detached(url) {
+            log::error!("could not open {url}: {e}");
+        }
+    }
+
+    pub fn share(engine: &Engine, _title: &str, url: &str) {
+        Clipboard::set_text_deferred(url.to_owned());
+        engine.notice("Link copied", false);
+    }
+
+    /// None if the user picks no file.
+    pub async fn pick_text() -> Option<Result<String>> {
+        let file = rfd::AsyncFileDialog::new()
+            .set_title("Choose an OPML file")
+            .add_filter("OPML", &["opml", "xml"])
+            .pick_file()
+            .await?;
+        Some(Ok(String::from_utf8_lossy(&file.read().await).into_owned()))
+    }
+
+    pub async fn save_text(name: &str, text: String) -> Option<Result<()>> {
+        let file = rfd::AsyncFileDialog::new()
+            .set_file_name(name)
+            .save_file()
+            .await?;
+        Some(file.write(text.as_bytes()).await.map_err(Into::into))
+    }
+}
+
+#[cfg(target_os = "android")]
+mod platform {
+    use std::sync::Mutex;
+
+    use anyhow::Context;
+    use jni::{EnvUnowned, jni_sig, jni_str, objects::JClass, objects::JString, sys::jboolean};
+    use tokio::sync::oneshot;
+
+    use super::*;
+    use crate::{android::with_activity, engine::Engine};
+
+    type Answer = Option<std::result::Result<String, String>>;
+    static WAITING: Mutex<Option<oneshot::Sender<Answer>>> = Mutex::new(None);
+
+    pub fn open_url(url: &str) {
+        with_activity(|env, activity| {
+            let url = env.new_string(url)?;
+            env.call_method(
+                activity,
+                jni_str!("openUrl"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[(&url).into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub fn share(_engine: &Engine, title: &str, url: &str) {
+        with_activity(|env, activity| {
+            let (title, url) = (env.new_string(title)?, env.new_string(url)?);
+            env.call_method(
+                activity,
+                jni_str!("share"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[(&title).into(), (&url).into()],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn wait() -> oneshot::Receiver<Answer> {
+        let (tx, rx) = oneshot::channel();
+        *WAITING.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    /// None if the user picks no file.
+    pub async fn pick_text() -> Option<Result<String>> {
+        let answer = wait();
+        crate::android::call_activity(jni_str!("pickFile"));
+        Some(answer.await.ok()??.map_err(anyhow::Error::msg))
+    }
+
+    pub async fn save_text(name: &str, text: String) -> Option<Result<()>> {
+        let answer = wait();
+        with_activity(|env, activity| {
+            let (name, text) = (env.new_string(name)?, env.new_string(&text)?);
+            env.call_method(
+                activity,
+                jni_str!("saveFile"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[(&name).into(), (&text).into()],
+            )?;
+            Ok(())
+        });
+        Some(
+            (answer.await.ok()??)
+                .map(drop)
+                .map_err(anyhow::Error::msg)
+                .context("Could not save the file"),
+        )
+    }
+
+    /// `text` is what was read, or what went wrong; null if the user gave up.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeFileDone(
+        mut unowned_env: EnvUnowned<'_>,
+        _class: JClass<'_>,
+        ok: jboolean,
+        text: JString<'_>,
+    ) {
+        let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+            let answer = if text.is_null() {
+                None
+            } else {
+                let text = text.try_to_string(env)?;
+                Some(if ok as u8 != 0 { Ok(text) } else { Err(text) })
+            };
+            if let Some(tx) = WAITING.lock().unwrap().take() {
+                let _ = tx.send(answer);
+            }
+            Ok(())
+        });
+        outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn opens_only_web_links() {
+        assert!(super::is_web("https://a.com"));
+        assert!(!super::is_web("file:///etc/passwd") && !super::is_web("javascript:x"));
+    }
+}

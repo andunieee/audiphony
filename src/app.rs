@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use freya::{icons::lucide, prelude::*, router::*};
 
 use crate::{
-    engine::Engine,
+    engine::{Engine, Notice},
     player::{Command, PlayerState, Status},
     screens::*,
     ui::*,
@@ -28,7 +28,11 @@ fn data_dir() -> PathBuf {
 }
 
 pub fn start_engine() -> Result<Engine, String> {
-    let engine = Engine::start(&data_dir()).map_err(|e| format!("{e:#}"))?;
+    #[cfg(target_os = "android")]
+    let engine = crate::android::engine_in(&data_dir());
+    #[cfg(not(target_os = "android"))]
+    let engine = Engine::start(&data_dir());
+    let engine = engine.map_err(|e| format!("{e:#}"))?;
     engine.keep_fresh();
     Ok(engine)
 }
@@ -123,6 +127,8 @@ pub enum Route {
         Podcasts,
         #[route("/podcasts/add", AddScreen)]
         Add,
+        #[route("/episodes", EpisodesScreen)]
+        Episodes,
         #[route("/podcast/:id", PodcastScreen)]
         Podcast { id: u64 },
         #[route("/episode/:id", EpisodeScreen)]
@@ -150,7 +156,7 @@ const TABS: [(Route, &str, fn() -> Bytes); 5] = [
 impl Route {
     fn tab(&self) -> Option<Route> {
         match self {
-            Route::Add | Route::Podcast { .. } => Some(Route::Podcasts),
+            Route::Add | Route::Episodes | Route::Podcast { .. } => Some(Route::Podcasts),
             Route::Episode { .. } | Route::Player | Route::Settings => None,
             tab => Some(tab.clone()),
         }
@@ -236,8 +242,8 @@ impl Component for Shell {
                     NamedKey::MediaPause if running => Command::Toggle,
                     NamedKey::MediaTrackNext => Command::Next,
                     NamedKey::MediaStop => Command::Stop,
-                    NamedKey::MediaRewind => Command::SeekBy(-BACK_MS),
-                    NamedKey::MediaFastForward => Command::SeekBy(FORWARD_MS),
+                    NamedKey::MediaRewind => Command::Back,
+                    NamedKey::MediaFastForward => Command::Forward,
                     _ => return,
                 };
                 engine.player().send(command);
@@ -426,13 +432,9 @@ impl Component for PlayerBar {
             .spacing(14.)
             .background(colors.surface)
             .child(now_playing(&engine, &player, &colors, 52.))
-            .child(command_button(&engine, lucide::rotate_ccw(), 38., || {
-                Command::SeekBy(-BACK_MS)
-            }))
+            .child(skip_button(&engine, true, 42.))
             .child(play_button(&engine, &player, 46.))
-            .child(command_button(&engine, lucide::rotate_cw(), 38., || {
-                Command::SeekBy(FORWARD_MS)
-            }))
+            .child(skip_button(&engine, false, 42.))
             .child(command_button(&engine, lucide::skip_forward(), 38., || {
                 Command::Next
             }))
@@ -440,7 +442,7 @@ impl Component for PlayerBar {
     }
 }
 
-/// What went wrong, for a few seconds.
+/// What the user should know, for a few seconds.
 #[derive(PartialEq)]
 struct Toast;
 
@@ -448,21 +450,21 @@ impl Component for Toast {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
         let colors = colors();
-        let mut shown = use_state(|| None::<(u64, String)>);
+        let mut shown = use_state(|| None::<(u64, Notice)>);
         use_hook(|| {
             let mut notices = engine.notices();
             spawn(async move {
                 let mut id = 0;
                 loop {
                     use tokio::sync::broadcast::error::RecvError;
-                    let text = match notices.recv().await {
-                        Ok(text) => text,
+                    let notice = match notices.recv().await {
+                        Ok(notice) => notice,
                         Err(RecvError::Lagged(_)) => continue,
                         Err(RecvError::Closed) => return,
                     };
                     id += 1;
                     let this = id;
-                    shown.set(Some((this, text)));
+                    shown.set(Some((this, notice)));
                     spawn(async move {
                         async_io::Timer::after(std::time::Duration::from_millis(TOAST_MS)).await;
                         if shown.peek().as_ref().is_some_and(|(id, _)| *id == this) {
@@ -472,19 +474,26 @@ impl Component for Toast {
                 }
             });
         });
-        let text = shown.read().as_ref().map(|(_, text)| text.clone());
+        let notice = shown.read().as_ref().map(|(_, notice)| notice.clone());
         rect()
             .layer(Layer::Overlay)
-            .position(Position::new_absolute().bottom(16.).left(16.).right(16.))
-            .map(text, |el, text| {
+            .position(Position::new_absolute().bottom(16.).left(0.))
+            .width(Size::fill())
+            .padding((0., 16.))
+            .map(notice, |el, notice| {
+                let (background, color) = if notice.is_error {
+                    (colors.error, Color::WHITE)
+                } else {
+                    (colors.raised, colors.text)
+                };
                 el.child(
                     rect()
                         .width(Size::fill())
                         .padding(14.)
                         .corner_radius(12.)
-                        .background(colors.error)
+                        .background(background)
                         .on_press(move |_| shown.set(None))
-                        .child(label().font_size(14.).color(Color::WHITE).text(text)),
+                        .child(label().font_size(14.).color(color).text(notice.text)),
                 )
             })
     }

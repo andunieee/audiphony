@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{StatusCode, header};
 
-use super::{Feed, FeedEpisode, Fetched, Validators};
-use crate::store::{Audio, NotesFormat};
+use super::{Feed, FeedChapters, FeedEpisode, Fetched, Validators};
+use crate::store::{Audio, Chapter, NotesFormat};
 
 pub async fn fetch(http: &reqwest::Client, url: &str, known: &Validators) -> Result<Fetched> {
     let mut request = http.get(url);
@@ -78,9 +78,31 @@ fn episode(item: &rss::Item) -> Option<FeedEpisode> {
         link: item.link().and_then(text),
         duration_ms: itunes.and_then(|i| i.duration()).and_then(duration_ms),
         published: item.pub_date().and_then(date).unwrap_or(0),
+        chapters: chapters(item),
         notes: notes.to_owned(),
         notes_format: NotesFormat::Html,
     })
+}
+
+fn chapters(item: &rss::Item) -> Option<FeedChapters> {
+    let named = |space: &str| {
+        let mut found = item.extensions().get(space)?.get("chapters")?.iter();
+        found.next()
+    };
+    if let Some(simple) = named("psc") {
+        let listed = simple.children().get("chapter")?.iter();
+        let chapters: Vec<_> = listed
+            .filter_map(|chapter| {
+                Some(Chapter {
+                    start_ms: clock_ms(chapter.attrs().get("start")?)?,
+                    title: text(chapter.attrs().get("title")?)?,
+                })
+            })
+            .collect();
+        return (!chapters.is_empty()).then_some(FeedChapters::Here(chapters));
+    }
+    let url = text(named("podcast")?.attrs().get("url")?)?;
+    Some(FeedChapters::At(url))
 }
 
 fn text(s: &str) -> Option<String> {
@@ -90,11 +112,15 @@ fn text(s: &str) -> Option<String> {
 
 /// `3661`, `61:01` or `1:01:01`.
 fn duration_ms(s: &str) -> Option<u64> {
+    clock_ms(s).filter(|ms| *ms >= 1000)
+}
+
+fn clock_ms(s: &str) -> Option<u64> {
     let mut secs = 0f64;
     for part in s.trim().split(':') {
         secs = secs * 60. + part.trim().parse::<f64>().ok()?;
     }
-    (secs.is_finite() && secs >= 1.).then_some((secs * 1000.) as u64)
+    (secs.is_finite() && secs >= 0.).then_some((secs * 1000.) as u64)
 }
 
 fn date(s: &str) -> Option<u64> {
@@ -112,7 +138,7 @@ mod tests {
     use super::*;
 
     const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:psc="http://podlove.org/simple-chapters">
 <channel>
 <title>Salt &amp; Pepper</title><link>https://a.com</link><description>About food</description>
 <itunes:author>Ana</itunes:author><itunes:image href="https://a.com/cover.jpg"/>
@@ -121,9 +147,10 @@ mod tests {
   <pubDate>Fri, 03 Jan 2023 10:00:00 GMT</pubDate>
   <enclosure url="https://a.com/2.mp3?a=1&amp;b=2" length="10" type="audio/mpeg"/>
   <itunes:duration>1:01:01</itunes:duration>
+  <psc:chapters version="1.2"><psc:chapter start="00:00:00.000" title="Intro"/><psc:chapter start="00:01:30.500" title="Q &amp;amp; A"/></psc:chapters>
   <description>short</description><content:encoded><![CDATA[<p>Longer notes</p>]]></content:encoded>
 </item>
-<item><title>First</title><enclosure url="https://a.com/1.mp3" type="audio/mpeg"/><itunes:duration>90</itunes:duration></item>
+<item><title>First</title><enclosure url="https://a.com/1.mp3" type="audio/mpeg"/><itunes:duration>90</itunes:duration><podcast:chapters url="https://a.com/1.json" type="application/json+chapters"/></item>
 <item><title>A blog post</title><guid>post</guid></item>
 </channel></rss>"#;
 

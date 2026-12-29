@@ -11,6 +11,7 @@ mod screens;
 #[cfg(test)]
 mod shots;
 mod store;
+mod system;
 mod ui;
 
 pub use app::{app, start_engine};

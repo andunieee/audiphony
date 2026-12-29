@@ -1,7 +1,35 @@
 use freya::{icons::lucide, prelude::*, router::RouterContext};
 
+use super::episodes::FindBar;
 use super::row::{EpisodeList, ListKind};
-use crate::{app::Route, fmt, store::PodcastId, ui::*};
+use crate::{
+    app::Route,
+    fmt,
+    library::{Filter, arrange},
+    store::{Arrivals, PodcastId},
+    system,
+    ui::*,
+};
+
+const ARRIVALS: [(Arrivals, &str); 3] = [
+    (Arrivals::Inbox, "Inbox"),
+    (Arrivals::Queue, "Queue"),
+    (Arrivals::Nowhere, "Nowhere"),
+];
+const BOOSTS: [(u8, &str); 4] = [(0, "Off"), (4, "+4 dB"), (8, "+8 dB"), (12, "+12 dB")];
+const DELETIONS: [(Option<bool>, &str); 3] = [
+    (None, "As in the settings"),
+    (Some(true), "Always"),
+    (Some(false), "Never"),
+];
+
+fn named<T: PartialEq, const N: usize>(
+    options: &[(T, &'static str); N],
+    picked: &T,
+) -> ([&'static str; N], Option<usize>) {
+    let index = options.iter().position(|(option, _)| option == picked);
+    (std::array::from_fn(|i| options[i].1), index)
+}
 
 #[derive(PartialEq)]
 pub struct PodcastScreen {
@@ -15,6 +43,9 @@ impl Component for PodcastScreen {
         let id = PodcastId(self.id);
         let mut about = use_state(|| false);
         let mut leaving = use_state(|| false);
+        let mut finding = use_state(|| false);
+        let mut query = use_state(String::new);
+        let mut filter = use_state(Filter::default);
         let Some(podcast) = loaded(engine.library().podcast(id)) else {
             return rect()
                 .expanded()
@@ -62,6 +93,15 @@ impl Component for PodcastScreen {
                     }),
             );
 
+        let find_button = icon_button(
+            lucide::search(),
+            if finding() { ACCENT } else { colors.text },
+            move || {
+                finding.toggle();
+                query.set(String::new());
+                filter.set(Filter::All);
+            },
+        );
         let settings_button = icon_button(
             if about() {
                 lucide::x()
@@ -82,6 +122,11 @@ impl Component for PodcastScreen {
             };
             let (pick, step) = (set.clone(), set);
             let remove = engine.clone();
+            let (boosts, boost) = named(&BOOSTS, &podcast.boost_db);
+            let (arrivals, arrival) = named(&ARRIVALS, &podcast.arrivals);
+            let (deletions, deletion) = named(&DELETIONS, &podcast.delete_played);
+            let (booster, sorter, deleter) = (engine.clone(), engine.clone(), engine.clone());
+            let website = podcast.website.clone();
             page(vec![
                 segmented(&["Global speed", "Own speed"], usize::from(own), move |i| {
                     pick((i == 1).then_some(speed))
@@ -101,6 +146,49 @@ impl Component for PodcastScreen {
                     },
                 )
                 .into_element(),
+                choice(
+                    "Louder",
+                    "For podcasts recorded too quietly",
+                    &boosts,
+                    boost,
+                    move |i: usize| {
+                        booster.change(|library| {
+                            library.change_podcast(id, |p| p.boost_db = BOOSTS[i].0)
+                        })
+                    },
+                )
+                .into_element(),
+                choice(
+                    "New episodes go to",
+                    "",
+                    &arrivals,
+                    arrival,
+                    move |i: usize| {
+                        sorter.change(|library| {
+                            library.change_podcast(id, |p| p.arrivals = ARRIVALS[i].0)
+                        })
+                    },
+                )
+                .into_element(),
+                choice(
+                    "Delete downloads once played",
+                    "Favorites are kept",
+                    &deletions,
+                    deletion,
+                    move |i: usize| {
+                        deleter.change(|library| {
+                            library.change_podcast(id, |p| p.delete_played = DELETIONS[i].0)
+                        })
+                    },
+                )
+                .into_element(),
+                rect()
+                    .map(website, |el, url| {
+                        el.child(text_button("Open website", false, move || {
+                            system::open_url(&url)
+                        }))
+                    })
+                    .into_element(),
                 SelectableText::new()
                     .width(Size::fill())
                     .font_size(14.)
@@ -133,11 +221,33 @@ impl Component for PodcastScreen {
         } else if episodes.is_empty() {
             empty("This podcast has no episodes.").into_element()
         } else {
-            EpisodeList {
-                episodes,
-                kind: ListKind::Podcast,
-            }
-            .into_element()
+            let shown = arrange(episodes, &query.read(), filter(), podcast.sort);
+            let sorter = engine.clone();
+            rect()
+                .expanded()
+                .content(Content::flex())
+                .maybe(finding(), |el| {
+                    el.child(FindBar {
+                        query,
+                        filter,
+                        sort: podcast.sort,
+                        on_sort: EventHandler::new(move |sort| {
+                            sorter.change(|library| library.change_podcast(id, |p| p.sort = sort))
+                        }),
+                    })
+                })
+                .child(rect().width(Size::fill()).height(Size::flex(1.)).child(
+                    if shown.is_empty() {
+                        empty("No episodes like that.").into_element()
+                    } else {
+                        EpisodeList {
+                            episodes: shown,
+                            kind: ListKind::Podcast,
+                        }
+                        .into_element()
+                    },
+                ))
+                .into_element()
         };
 
         rect()
@@ -146,7 +256,7 @@ impl Component for PodcastScreen {
             .child(header(
                 podcast.title,
                 true,
-                vec![settings_button.into_element()],
+                vec![find_button.into_element(), settings_button.into_element()],
             ))
             .child(top)
             .child(

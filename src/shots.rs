@@ -7,13 +7,13 @@ use freya::{prelude::*, router::*};
 use crate::{
     app::{Route, use_app},
     engine::Engine,
-    feed::{Feed, FeedEpisode, Validators},
+    feed::{Feed, FeedChapters, FeedEpisode, Validators},
     library::{Library, now},
     store::*,
     ui::theme,
 };
 
-const SIZES: [(&str, f32, f32); 2] = [("phone", 390., 844.), ("desktop", 1100., 720.)];
+const SIZES: [(&str, f32, f32); 2] = [("phone", 360., 760.), ("desktop", 1100., 720.)];
 
 fn feed(title: &str, count: u64) -> Feed {
     Feed {
@@ -31,7 +31,15 @@ fn feed(title: &str, count: u64) -> Feed {
                     mime: None,
                 }],
                 image: None,
-                link: None,
+                link: Some("https://example.com".into()),
+                chapters: Some(FeedChapters::Here(
+                    [(0, "Hello"), (6, "What an example is"), (15, "Letters")]
+                        .map(|(minute, title)| Chapter {
+                            start_ms: minute * 60_000,
+                            title: title.into(),
+                        })
+                        .into(),
+                )),
                 duration_ms: Some((20 + i * 7) * 60_000),
                 published: now() - (count - i) * 86_400 * 3,
                 notes: "<p>In this episode we talk about examples.</p><ul><li>One</li><li>Two &amp; three</li></ul>".into(),
@@ -76,6 +84,7 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
         "The server sent a page".into(),
         false,
     )?;
+    library.set_favorite(episodes[4], true)?;
     library.finish(episodes[10])?;
     library.save_progress(episodes[9], 12 * 60_000, None)?;
     library.set_current(Some(episodes[9]))?;
@@ -95,6 +104,7 @@ fn shots() {
     for (name, route) in [
         ("inbox", Route::Inbox),
         ("podcasts", Route::Podcasts),
+        ("episodes", Route::Episodes),
         ("podcast", Route::Podcast { id: id.0 }),
         ("episode", Route::Episode { id: episode.0 }),
         ("queue", Route::Queue),

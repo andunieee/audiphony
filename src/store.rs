@@ -1,7 +1,49 @@
 pub use schema::*;
 
+pub mod v1;
+
 #[orangedb::schema]
 pub mod schema {
+    use super::v1;
+
+    #[migrate]
+    fn podcast_from_v1(old: v1::Podcast) -> orangedb::Result<Podcast> {
+        Ok(Podcast {
+            id: PodcastId(old.id.0),
+            key: old.key,
+            source: match old.source {
+                v1::Source::Rss { url } => Source::Rss { url },
+                v1::Source::Nostr { pubkey, relays } => Source::Nostr { pubkey, relays },
+            },
+            title: old.title,
+            author: old.author,
+            description: old.description,
+            website: old.website,
+            image: old.image,
+            speed: old.speed,
+            boost_db: 0,
+            arrivals: Arrivals::Inbox,
+            delete_played: None,
+            sort: Sort::Newest,
+            added_at: old.added_at,
+            checked_at: old.checked_at,
+            error: old.error,
+            // Fetched whole once more, for the chapters.
+            etag: None,
+            last_modified: None,
+        })
+    }
+
+    #[migrate]
+    fn setting_from_v1(old: v1::Setting) -> orangedb::Result<Setting> {
+        Ok(Setting {
+            id: SettingId(old.id.0),
+            speed: old.speed,
+            current: old.current.map(|id| EpisodeId(id.0)),
+            ..Setting::default()
+        })
+    }
+
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Source {
@@ -13,6 +55,24 @@ pub mod schema {
             pubkey: String,
             relays: Vec<String>,
         },
+    }
+
+    /// Where new episodes go.
+    #[embed]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Arrivals {
+        Inbox,
+        Queue,
+        Nowhere,
+    }
+
+    #[embed]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Sort {
+        Newest,
+        Oldest,
+        Shortest,
+        Longest,
     }
 
     #[entity]
@@ -30,6 +90,11 @@ pub mod schema {
         pub image: Option<String>,
         /// Percent, overrides the global speed.
         pub speed: Option<u16>,
+        pub boost_db: u8,
+        pub arrivals: Arrivals,
+        /// Overrides the global choice.
+        pub delete_played: Option<bool>,
+        pub sort: Sort,
         pub added_at: u64,
         pub checked_at: u64,
         pub error: Option<String>,
@@ -81,6 +146,34 @@ pub mod schema {
         pub episode: EpisodeId,
         pub format: NotesFormat,
         pub text: String,
+    }
+
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Chapter {
+        pub start_ms: u64,
+        pub title: String,
+    }
+
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ChapterList {
+        #[id(auto)]
+        pub id: ChapterListId,
+        #[references(Episode, on_delete = cascade)]
+        pub episode: EpisodeId,
+        /// Where to get them, when the feed does not have them itself.
+        pub url: Option<String>,
+        pub chapters: Vec<Chapter>,
+    }
+
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Favorite {
+        #[id(auto)]
+        pub id: FavoriteId,
+        #[references(Episode, on_delete = cascade)]
+        pub episode: EpisodeId,
     }
 
     /// Progress of an episode.
@@ -162,5 +255,29 @@ pub mod schema {
         /// What the player was left at.
         #[references(Episode, on_delete = set_null)]
         pub current: Option<EpisodeId>,
+        pub back_secs: u16,
+        pub forward_secs: u16,
+        /// Go back a little when resuming after a while.
+        pub rewind: bool,
+        /// An episode left this close to its end counts as played.
+        pub played_left_secs: u16,
+        pub delete_played: bool,
+        pub notify: bool,
+    }
+
+    impl Default for Setting {
+        fn default() -> Self {
+            Self {
+                id: SettingId(0),
+                speed: 100,
+                current: None,
+                back_secs: 15,
+                forward_secs: 30,
+                rewind: true,
+                played_left_secs: 30,
+                delete_played: false,
+                notify: true,
+            }
+        }
     }
 }

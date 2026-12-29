@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use orangedb::Error;
 
 use crate::{
-    feed::{Feed, Validators},
+    feed::{Feed, FeedChapters, Validators},
     store::*,
 };
 
@@ -35,6 +35,7 @@ pub struct EpisodeView {
     pub played: bool,
     pub listened_at: u64,
     pub queued: bool,
+    pub favorite: bool,
     pub download: Option<Download>,
 }
 
@@ -51,20 +52,26 @@ impl Library {
 
     fn with(db: Db) -> Result<Self> {
         if !db.settings().contains(SETTINGS)? {
-            db.settings().insert(&Setting {
-                id: SETTINGS,
-                speed: 100,
-                current: None,
-            })?;
+            db.settings().insert(&Setting::default())?;
         }
         Ok(Self { db })
     }
 
-    fn settings(&self) -> Result<Setting> {
+    pub fn settings(&self) -> Result<Setting> {
         self.db
             .settings()
             .get(SETTINGS)?
             .context("the settings are missing")
+    }
+
+    pub fn change_settings(&self, change: impl FnOnce(&mut Setting)) -> Result<()> {
+        self.db.write(|tx| {
+            if let Some(mut settings) = tx.settings().get(SETTINGS)? {
+                change(&mut settings);
+                tx.settings().update(&settings)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn speed(&self) -> Result<u16> {
@@ -72,9 +79,7 @@ impl Library {
     }
 
     pub fn set_speed(&self, speed: u16) -> Result<()> {
-        let settings = self.settings()?;
-        self.db.settings().update(&Setting { speed, ..settings })?;
-        Ok(())
+        self.change_settings(|s| s.speed = speed)
     }
 
     pub fn current(&self) -> Result<Option<EpisodeId>> {
@@ -82,12 +87,7 @@ impl Library {
     }
 
     pub fn set_current(&self, current: Option<EpisodeId>) -> Result<()> {
-        let settings = self.settings()?;
-        self.db.settings().update(&Setting {
-            current,
-            ..settings
-        })?;
-        Ok(())
+        self.change_settings(|s| s.current = current)
     }
 
     /// The podcast's own speed, or the global one.
@@ -136,7 +136,7 @@ impl Library {
         })
     }
 
-    fn change_podcast(&self, id: PodcastId, change: impl FnOnce(&mut Podcast)) -> Result<()> {
+    pub fn change_podcast(&self, id: PodcastId, change: impl FnOnce(&mut Podcast)) -> Result<()> {
         self.db.write(|tx| {
             if let Some(mut podcast) = tx.podcasts().get(id)? {
                 change(&mut podcast);
@@ -173,28 +173,33 @@ impl Library {
                 website: feed.website.clone(),
                 image: feed.image.clone(),
                 speed: None,
+                boost_db: 0,
+                arrivals: Arrivals::Inbox,
+                delete_played: None,
+                sort: Sort::Newest,
                 added_at: now(),
                 checked_at: now(),
                 error: None,
                 etag: validators.etag,
                 last_modified: validators.last_modified,
             })?;
-            merge_episodes(tx, podcast.id, feed, true)?;
+            merge_episodes(tx, podcast.id, feed, None)?;
             Ok(podcast.id)
         })
     }
 
-    /// Takes in a feed fetched again and says how many episodes are new.
+    /// Takes in a feed fetched again and gives the titles of the new episodes.
     pub fn update_podcast(
         &self,
         id: PodcastId,
         feed: &Feed,
         validators: Validators,
-    ) -> Result<usize> {
+    ) -> Result<Vec<String>> {
         self.db.write(|tx| {
             let Some(podcast) = tx.podcasts().get(id)? else {
-                return Ok(0);
+                return Ok(vec![]);
             };
+            let arrivals = podcast.arrivals;
             tx.podcasts().update(&Podcast {
                 title: feed.title.clone(),
                 author: feed.author.clone(),
@@ -207,7 +212,7 @@ impl Library {
                 last_modified: validators.last_modified,
                 ..podcast
             })?;
-            merge_episodes(tx, id, feed, false)
+            merge_episodes(tx, id, feed, Some(arrivals))
         })
     }
 
@@ -221,6 +226,9 @@ impl Library {
                 .collect();
             let queued: HashSet<_> = (tx.queue_items().all()?.into_iter())
                 .map(|q| q.episode)
+                .collect();
+            let favorites: HashSet<_> = (tx.favorites().all()?.into_iter())
+                .map(|f| f.episode)
                 .collect();
             let mut downloads: HashMap<_, _> = (tx.downloads().all()?.into_iter())
                 .map(|d| (d.episode, d))
@@ -238,6 +246,7 @@ impl Library {
                             duration_ms: listen.and_then(|l| l.duration_ms).or(episode.duration_ms),
                             played: listen.is_some_and(|l| l.played),
                             listened_at: listen.map_or(0, |l| l.last_at),
+                            favorite: favorites.contains(&episode.id),
                             queued: queued.contains(&episode.id),
                             download: downloads.remove(&episode.id),
                             episode,
@@ -266,6 +275,10 @@ impl Library {
 
     pub fn episodes_of(&self, id: PodcastId) -> Result<Vec<EpisodeView>> {
         self.view(newest_first(self.db.episodes().by_podcast(id)?))
+    }
+
+    pub fn all_episodes(&self) -> Result<Vec<EpisodeView>> {
+        self.view(self.db.episodes().all()?)
     }
 
     pub fn inbox(&self) -> Result<Vec<EpisodeView>> {
@@ -329,6 +342,11 @@ impl Library {
         })
     }
 
+    #[cfg(test)]
+    pub fn change_listen(&self, id: EpisodeId, change: impl FnOnce(&mut Listen)) -> Result<()> {
+        self.db.write(|tx| change_listen(tx, id, change))
+    }
+
     pub fn finish(&self, id: EpisodeId) -> Result<()> {
         self.db.write(|tx| {
             change_listen(tx, id, |listen| {
@@ -336,6 +354,51 @@ impl Library {
                 listen.position_ms = 0;
                 listen.last_at = now();
             })
+        })
+    }
+
+    pub fn set_favorite(&self, id: EpisodeId, favorite: bool) -> Result<()> {
+        self.db.write(|tx| {
+            for old in tx.favorites().by_episode(id)? {
+                tx.favorites().delete(old.id)?;
+            }
+            if favorite {
+                tx.favorites().create(|favorite| Favorite {
+                    id: favorite,
+                    episode: id,
+                })?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether the download of an episode should go, now that it was played.
+    pub fn is_disposable(&self, id: EpisodeId) -> Result<bool> {
+        let Some(view) = self.episode(id)? else {
+            return Ok(false);
+        };
+        let podcast = self.podcast(view.episode.podcast)?;
+        let wanted = match podcast.and_then(|p| p.delete_played) {
+            Some(own) => own,
+            None => self.settings()?.delete_played,
+        };
+        let done = view
+            .download
+            .is_some_and(|d| d.state == DownloadState::Done);
+        Ok(wanted && done && view.played && !view.favorite)
+    }
+
+    pub fn chapters(&self, id: EpisodeId) -> Result<Option<ChapterList>> {
+        Ok(self.db.chapter_lists().by_episode(id)?.pop())
+    }
+
+    pub fn set_chapters(&self, id: ChapterListId, chapters: Vec<Chapter>) -> Result<()> {
+        self.db.write(|tx| {
+            if let Some(list) = tx.chapter_lists().get(id)? {
+                tx.chapter_lists()
+                    .update(&ChapterList { chapters, ..list })?;
+            }
+            Ok(())
         })
     }
 
@@ -348,45 +411,53 @@ impl Library {
     pub fn enqueue(&self, id: EpisodeId, first: bool) -> Result<()> {
         self.db.write(|tx| {
             see(tx, id)?;
-            unqueue(tx, id)?;
-            let items = tx.queue_items().range_by_position(..)?;
-            let position = if first {
-                items.first().map_or(0, |i| i.position - 1)
-            } else {
-                items.last().map_or(0, |i| i.position + 1)
-            };
-            tx.queue_items().create(|item| QueueItem {
-                id: item,
-                episode: id,
-                position,
-            })?;
+            enqueue(tx, id, first)
+        })
+    }
+
+    pub fn clear_queue(&self) -> Result<()> {
+        self.db.write(|tx| {
+            for item in tx.queue_items().all()? {
+                tx.queue_items().delete(item.id)?;
+            }
             Ok(())
         })
+    }
+
+    /// How long the queue takes at the speeds of its podcasts.
+    pub fn queue_left_ms(&self) -> Result<u64> {
+        let mut left = 0;
+        for view in self.queue()? {
+            let ms = view.duration_ms.unwrap_or(0);
+            let speed = self.speed_of(view.episode.podcast)?.max(1);
+            left += ms.saturating_sub(view.position_ms) * 100 / u64::from(speed);
+        }
+        Ok(left)
     }
 
     pub fn unqueue(&self, id: EpisodeId) -> Result<()> {
         self.db.write(|tx| unqueue(tx, id))
     }
 
-    /// Swaps an episode with the one before it in the queue, or after it.
-    pub fn move_in_queue(&self, id: EpisodeId, up: bool) -> Result<()> {
+    pub fn move_in_queue(&self, id: EpisodeId, to: Move) -> Result<()> {
         self.db.write(|tx| {
             let mut items = tx.queue_items().range_by_position(..)?;
-            if !up {
-                items.reverse();
-            }
-            let at = items.iter().position(|item| item.episode == id);
-            if let Some(at) = at.filter(|at| *at > 0) {
-                let (a, b) = (items[at].clone(), items[at - 1].clone());
-                let (a_position, b_position) = (a.position, b.position);
-                tx.queue_items().update(&QueueItem {
-                    position: b_position,
-                    ..a
-                })?;
-                tx.queue_items().update(&QueueItem {
-                    position: a_position,
-                    ..b
-                })?;
+            let Some(at) = items.iter().position(|item| item.episode == id) else {
+                return Ok(());
+            };
+            let last = items.len() - 1;
+            let to = match to {
+                Move::Up => at.saturating_sub(1),
+                Move::Down => (at + 1).min(last),
+                Move::Top => 0,
+                Move::Bottom => last,
+            };
+            let item = items.remove(at);
+            items.insert(to, item);
+            for (position, item) in (0..).zip(items) {
+                if item.position != position {
+                    tx.queue_items().update(&QueueItem { position, ..item })?;
+                }
             }
             Ok(())
         })
@@ -481,6 +552,59 @@ impl Library {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Move {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Filter {
+    #[default]
+    All,
+    Unplayed,
+    Started,
+    Downloaded,
+    Favorites,
+}
+
+/// The episodes that `query` and `filter` let through, in order.
+pub fn arrange(
+    mut episodes: Vec<EpisodeView>,
+    query: &str,
+    filter: Filter,
+    sort: Sort,
+) -> Vec<EpisodeView> {
+    let query = query.trim().to_lowercase();
+    episodes.retain(|view| {
+        let kept = match filter {
+            Filter::All => true,
+            Filter::Unplayed => !view.played,
+            Filter::Started => !view.played && view.position_ms > 0,
+            Filter::Downloaded => {
+                (view.download.as_ref()).is_some_and(|d| d.state == DownloadState::Done)
+            }
+            Filter::Favorites => view.favorite,
+        };
+        kept && (query.is_empty()
+            || view.episode.title.to_lowercase().contains(&query)
+            || view.podcast.to_lowercase().contains(&query))
+    });
+    match sort {
+        Sort::Newest => {
+            episodes.sort_by_key(|v| (std::cmp::Reverse(v.episode.published), v.episode.id.0))
+        }
+        Sort::Oldest => {
+            episodes.sort_by_key(|v| (v.episode.published, std::cmp::Reverse(v.episode.id.0)))
+        }
+        Sort::Shortest => episodes.sort_by_key(|v| v.duration_ms.unwrap_or(u64::MAX)),
+        Sort::Longest => episodes.sort_by_key(|v| std::cmp::Reverse(v.duration_ms)),
+    }
+    episodes
+}
+
 fn newest_first(mut episodes: Vec<Episode>) -> Vec<Episode> {
     episodes.sort_by_key(|e| (std::cmp::Reverse(e.published), e.id.0));
     episodes
@@ -493,6 +617,22 @@ fn see(tx: &WriteTx, id: EpisodeId) -> Result<()> {
             ..episode
         })?;
     }
+    Ok(())
+}
+
+fn enqueue(tx: &WriteTx, id: EpisodeId, first: bool) -> Result<()> {
+    unqueue(tx, id)?;
+    let items = tx.queue_items().range_by_position(..)?;
+    let position = if first {
+        items.first().map_or(0, |i| i.position - 1)
+    } else {
+        items.last().map_or(0, |i| i.position + 1)
+    };
+    tx.queue_items().create(|item| QueueItem {
+        id: item,
+        episode: id,
+        position,
+    })?;
     Ok(())
 }
 
@@ -523,7 +663,14 @@ fn change_listen(tx: &WriteTx, id: EpisodeId, change: impl FnOnce(&mut Listen)) 
     Ok(())
 }
 
-fn merge_episodes(tx: &WriteTx, podcast: PodcastId, feed: &Feed, seen: bool) -> Result<usize> {
+/// New episodes are not news without `arrivals`. Gives the titles of the new ones.
+fn merge_episodes(
+    tx: &WriteTx,
+    podcast: PodcastId,
+    feed: &Feed,
+    arrivals: Option<Arrivals>,
+) -> Result<Vec<String>> {
+    let seen = arrivals != Some(Arrivals::Inbox);
     let known = tx.episodes().by_podcast(podcast)?;
     let mut by_guid: HashMap<_, _> = known.iter().map(|e| (e.guid.clone(), e)).collect();
     // A feed that moves hosts can change every guid: the same audio is the same episode.
@@ -534,7 +681,7 @@ fn merge_episodes(tx: &WriteTx, podcast: PodcastId, feed: &Feed, seen: bool) -> 
     let in_feed: HashSet<_> = feed.episodes.iter().map(|e| e.guid.as_str()).collect();
     let mut done = HashSet::new();
     let mut taken = HashSet::new();
-    let mut added = 0;
+    let mut added = vec![];
     for item in &feed.episodes {
         if !done.insert(item.guid.as_str()) {
             continue;
@@ -565,10 +712,12 @@ fn merge_episodes(tx: &WriteTx, podcast: PodcastId, feed: &Feed, seen: bool) -> 
                 old.id
             }
             None => {
-                added += 1;
-                tx.episodes().create(|id| episode(id, seen))?.id
+                let new = tx.episodes().create(|id| episode(id, seen))?;
+                added.push(new);
+                added[added.len() - 1].id
             }
         };
+        merge_chapters(tx, id, item.chapters.as_ref())?;
         match tx.notes().by_episode(id)?.pop() {
             Some(old) if old.text == item.notes && old.format == item.notes_format => {}
             Some(old) => {
@@ -588,7 +737,47 @@ fn merge_episodes(tx: &WriteTx, podcast: PodcastId, feed: &Feed, seen: bool) -> 
             }
         }
     }
-    Ok(added)
+    if arrivals == Some(Arrivals::Queue) {
+        let mut oldest_first: Vec<_> = added.iter().rev().collect();
+        oldest_first.sort_by_key(|e| e.published);
+        for episode in oldest_first {
+            enqueue(tx, episode.id, false)?;
+        }
+    }
+    Ok(added.into_iter().map(|e| e.title).collect())
+}
+
+fn merge_chapters(tx: &WriteTx, episode: EpisodeId, new: Option<&FeedChapters>) -> Result<()> {
+    let old = tx.chapter_lists().by_episode(episode)?.pop();
+    let (url, chapters) = match (new, &old) {
+        (None, None) => return Ok(()),
+        (None, Some(old)) => {
+            tx.chapter_lists().delete(old.id)?;
+            return Ok(());
+        }
+        (Some(FeedChapters::At(url)), Some(old)) if old.url.as_ref() == Some(url) => return Ok(()),
+        (Some(FeedChapters::At(url)), _) => (Some(url.clone()), vec![]),
+        (Some(FeedChapters::Here(chapters)), _) => (None, chapters.clone()),
+    };
+    match old {
+        Some(old) if old.url == url && old.chapters == chapters => {}
+        Some(old) => {
+            tx.chapter_lists().update(&ChapterList {
+                url,
+                chapters,
+                ..old
+            })?;
+        }
+        None => {
+            tx.chapter_lists().create(|id| ChapterList {
+                id,
+                episode,
+                url,
+                chapters,
+            })?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -619,6 +808,7 @@ pub(crate) mod tests {
                     }],
                     image: None,
                     link: None,
+                    chapters: None,
                     duration_ms: Some(60_000),
                     published: 100 + i as u64,
                     notes: format!("notes {guid}"),
@@ -657,8 +847,8 @@ pub(crate) mod tests {
                 .update_podcast(podcast, &feed(guids), Validators::default())
                 .unwrap()
         };
-        assert_eq!(update(&["a", "b", "c", "d"]), 2);
-        assert_eq!(update(&["a", "b", "c", "d"]), 0);
+        assert_eq!(update(&["a", "b", "c", "d"]).len(), 2);
+        assert!(update(&["a", "b", "c", "d"]).is_empty());
         assert_eq!(guids(library.inbox().unwrap()), ["d", "c"]);
         let first = library.inbox().unwrap()[0].episode.id;
         library.see(first).unwrap();
@@ -683,7 +873,7 @@ pub(crate) mod tests {
         let added = library
             .update_podcast(podcast, &moved, Validators::default())
             .unwrap();
-        assert_eq!(added, 0);
+        assert!(added.is_empty());
         let episode = library.episode(ids[0]).unwrap().unwrap();
         assert_eq!(episode.episode.guid, "moved");
         assert_eq!(episode.position_ms, 5_000);
@@ -697,10 +887,10 @@ pub(crate) mod tests {
         library.enqueue(ids[1], false).unwrap();
         library.enqueue(ids[2], true).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["c", "a", "b"]);
-        library.move_in_queue(ids[2], true).unwrap();
-        library.move_in_queue(ids[2], false).unwrap();
+        library.move_in_queue(ids[2], Move::Up).unwrap();
+        library.move_in_queue(ids[2], Move::Down).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["a", "c", "b"]);
-        library.move_in_queue(ids[1], true).unwrap();
+        library.move_in_queue(ids[1], Move::Up).unwrap();
         library.unqueue(ids[0]).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["b", "c"]);
     }
@@ -740,5 +930,179 @@ pub(crate) mod tests {
         assert!(library.history().unwrap().is_empty());
         assert_eq!(library.current().unwrap(), None);
         assert!(!library.end_download(ids[0], Err("x".into())).unwrap());
+    }
+
+    #[test]
+    fn new_episodes_go_where_the_podcast_says() {
+        let library = library();
+        let (podcast, _) = subscribe(&library, &["a"]);
+        let mut guids_so_far = vec!["a"];
+        let mut arrive = |new: &[&'static str], arrivals| {
+            guids_so_far.extend(new);
+            library
+                .change_podcast(podcast, |p| p.arrivals = arrivals)
+                .unwrap();
+            library
+                .update_podcast(podcast, &feed(&guids_so_far), Validators::default())
+                .unwrap()
+        };
+        assert_eq!(arrive(&["b", "c"], Arrivals::Queue).len(), 2);
+        assert_eq!(arrive(&["d"], Arrivals::Nowhere), ["Episode d"]);
+        assert!(library.inbox().unwrap().is_empty());
+        assert_eq!(guids(library.queue().unwrap()), ["b", "c"]);
+        library.set_speed(200).unwrap();
+        assert_eq!(library.queue_left_ms().unwrap(), 60_000);
+        library.clear_queue().unwrap();
+        assert!(library.queue().unwrap().is_empty());
+    }
+
+    #[test]
+    fn moves_to_the_ends_of_the_queue() {
+        let library = library();
+        let (_, ids) = subscribe(&library, &["a", "b", "c"]);
+        for id in &ids {
+            library.enqueue(*id, false).unwrap();
+        }
+        library.move_in_queue(ids[2], Move::Top).unwrap();
+        library.move_in_queue(ids[0], Move::Bottom).unwrap();
+        library.move_in_queue(ids[0], Move::Down).unwrap();
+        assert_eq!(guids(library.queue().unwrap()), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn finds_and_sorts_episodes() {
+        let library = library();
+        let (_, ids) = subscribe(&library, &["a", "b", "c"]);
+        library.set_favorite(ids[1], true).unwrap();
+        library.set_favorite(ids[1], true).unwrap();
+        library.finish(ids[0]).unwrap();
+        library.save_progress(ids[2], 5, Some(9_000)).unwrap();
+        let find = |query, filter, sort| {
+            guids(arrange(
+                library.all_episodes().unwrap(),
+                query,
+                filter,
+                sort,
+            ))
+        };
+        assert_eq!(find("", Filter::All, Sort::Newest), ["c", "b", "a"]);
+        assert_eq!(find("", Filter::Unplayed, Sort::Oldest), ["b", "c"]);
+        assert_eq!(find("", Filter::Started, Sort::Newest), ["c"]);
+        assert_eq!(find("", Filter::Favorites, Sort::Newest), ["b"]);
+        assert_eq!(find("", Filter::All, Sort::Shortest)[0], "c");
+        assert_eq!(find(" EPISODE B", Filter::All, Sort::Newest), ["b"]);
+        assert_eq!(find("show", Filter::All, Sort::Newest).len(), 3);
+        library.set_favorite(ids[1], false).unwrap();
+        assert!(find("", Filter::Favorites, Sort::Newest).is_empty());
+    }
+
+    #[test]
+    fn played_downloads_can_go() {
+        let library = library();
+        let (podcast, ids) = subscribe(&library, &["a"]);
+        library.start_download(ids[0]).unwrap();
+        library
+            .end_download(ids[0], Ok(("1.mp3".into(), 1)))
+            .unwrap();
+        library.finish(ids[0]).unwrap();
+        let disposable = || library.is_disposable(ids[0]).unwrap();
+        assert!(!disposable());
+        library.change_settings(|s| s.delete_played = true).unwrap();
+        assert!(disposable());
+        library.set_favorite(ids[0], true).unwrap();
+        assert!(!disposable());
+        library.set_favorite(ids[0], false).unwrap();
+        library
+            .change_podcast(podcast, |p| p.delete_played = Some(false))
+            .unwrap();
+        assert!(!disposable());
+    }
+
+    #[test]
+    fn keeps_fetched_chapters() {
+        let library = library();
+        let mut feed = feed(&["a"]);
+        feed.episodes[0].chapters = Some(FeedChapters::At("https://a.com/c.json".into()));
+        let podcast = library
+            .add_podcast(source(), &feed, Validators::default())
+            .unwrap();
+        let id = library.episodes_of(podcast).unwrap()[0].episode.id;
+        let list = library.chapters(id).unwrap().unwrap();
+        let chapters = vec![Chapter {
+            start_ms: 0,
+            title: "Intro".into(),
+        }];
+        library.set_chapters(list.id, chapters.clone()).unwrap();
+        let update = |feed: &Feed| {
+            library
+                .update_podcast(podcast, feed, Validators::default())
+                .unwrap()
+        };
+        update(&feed);
+        assert_eq!(library.chapters(id).unwrap().unwrap().chapters, chapters);
+        feed.episodes[0].chapters = None;
+        update(&feed);
+        assert!(library.chapters(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn opens_a_first_version_database() {
+        use crate::store::v1;
+
+        let path = std::env::temp_dir().join(format!("podmaster-v1-{}.redb", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let old = v1::Db::open(&path).unwrap();
+        let podcast = old
+            .podcasts()
+            .create(|id| v1::Podcast {
+                id,
+                key: "rss:https://a.com/feed".into(),
+                source: v1::Source::Rss {
+                    url: "https://a.com/feed".into(),
+                },
+                title: "Show".into(),
+                author: None,
+                description: String::new(),
+                website: None,
+                image: None,
+                speed: Some(120),
+                added_at: 1,
+                checked_at: 2,
+                error: None,
+                etag: Some("tag".into()),
+                last_modified: None,
+            })
+            .unwrap();
+        let episode = old
+            .episodes()
+            .create(|id| v1::Episode {
+                id,
+                podcast: podcast.id,
+                guid: "a".into(),
+                title: "A".into(),
+                audio: vec![],
+                image: None,
+                link: None,
+                duration_ms: None,
+                published: 5,
+                seen: true,
+            })
+            .unwrap();
+        old.settings()
+            .insert(&v1::Setting {
+                id: v1::SettingId(0),
+                speed: 150,
+                current: Some(episode.id),
+            })
+            .unwrap();
+        drop(old);
+        let library = Library::open(&path).unwrap();
+        let settings = library.settings().unwrap();
+        assert_eq!((settings.speed, settings.forward_secs), (150, 30));
+        assert_eq!(settings.current.map(|id| id.0), Some(episode.id.0));
+        let podcast = library.podcasts().unwrap().remove(0).podcast;
+        assert_eq!((podcast.speed, podcast.etag), (Some(120), None));
+        assert_eq!(library.episodes_of(podcast.id).unwrap().len(), 1);
+        std::fs::remove_file(path).unwrap();
     }
 }
