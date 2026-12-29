@@ -175,3 +175,72 @@ fn tabs_answer_to_touch() {
     assert!(shown.is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn dragging_reorders_the_queue() {
+    let dir = std::env::temp_dir().join(format!("podmaster-drag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let library = engine.library();
+    let queue = || library.queue_ids();
+    let start = queue();
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Queue))
+            .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(390., 844.), |_| {}, 1.);
+    runner.sync_and_update();
+    runner.sync_and_update();
+    let rows = |i: usize| (20., 64. + 57. + 114. * i as f64);
+    let order = |picks: [usize; 4]| picks.map(|i| start[i]).to_vec();
+
+    runner.press_touch_at(rows(0));
+    for y in [130., 180., 240., 300., 345.] {
+        runner.move_touch_to((25., y));
+        runner.sync_and_update();
+    }
+    if let Some(path) = std::env::var_os("DRAG_SHOT") {
+        runner.render_to_file(path);
+    }
+    assert_eq!(queue(), start);
+    runner.release_touch_at((25., 345.));
+    runner.sync_and_update();
+    assert_eq!(queue(), order([1, 2, 0, 3]));
+
+    runner.press_at(rows(3));
+    runner.move_cursor_to((25., 90.));
+    runner.sync_and_update();
+    runner.release_at((25., 90.));
+    runner.sync_and_update();
+    assert_eq!(queue(), order([3, 1, 2, 0]));
+
+    runner.press_touch_at((200., 400.));
+    runner.move_touch_to((200., 200.));
+    runner.release_touch_at((200., 200.));
+    runner.sync_and_update();
+    assert_eq!(queue(), order([3, 1, 2, 0]));
+    let title = runner
+        .find(|_, element| Label::try_downcast(element).filter(|label| label.text == "Queue"));
+    assert!(title.is_some());
+
+    let more = library.episodes_of(id).unwrap();
+    engine.change(|library| {
+        more.iter()
+            .try_for_each(|v| library.enqueue(v.episode.id, false))
+    });
+    let first = queue()[0];
+    runner.poll(Duration::from_millis(5), Duration::from_millis(200));
+    runner.press_touch_at(rows(0));
+    runner.move_touch_to((25., 700.));
+    runner.poll(Duration::from_millis(5), Duration::from_millis(1500));
+    runner.release_touch_at((25., 700.));
+    runner.sync_and_update();
+    let at = queue().iter().position(|id| *id == first).unwrap();
+    assert!(at > 7, "only got to {at}");
+    let _ = std::fs::remove_dir_all(dir);
+}

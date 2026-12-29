@@ -542,10 +542,9 @@ impl Library {
             };
             let last = s.queue.len() - 1;
             let to = match to {
-                Move::Up => at.saturating_sub(1),
-                Move::Down => (at + 1).min(last),
                 Move::Top => 0,
                 Move::Bottom => last,
+                Move::To(index) => index.min(last),
             };
             s.queue.remove(at);
             s.queue.insert(to, id);
@@ -613,10 +612,9 @@ impl Library {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
-    Up,
-    Down,
     Top,
     Bottom,
+    To(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -948,10 +946,10 @@ pub(crate) mod tests {
         library.enqueue(ids[1], false).unwrap();
         library.enqueue(ids[2], true).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["c", "a", "b"]);
-        library.move_in_queue(ids[2], Move::Up).unwrap();
-        library.move_in_queue(ids[2], Move::Down).unwrap();
+        library.move_in_queue(ids[2], Move::To(0)).unwrap();
+        library.move_in_queue(ids[2], Move::To(1)).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["a", "c", "b"]);
-        library.move_in_queue(ids[1], Move::Up).unwrap();
+        library.move_in_queue(ids[1], Move::To(1)).unwrap();
         library.unqueue(ids[0]).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["b", "c"]);
     }
@@ -1109,7 +1107,7 @@ pub(crate) mod tests {
         }
         library.move_in_queue(ids[2], Move::Top).unwrap();
         library.move_in_queue(ids[0], Move::Bottom).unwrap();
-        library.move_in_queue(ids[0], Move::Down).unwrap();
+        library.move_in_queue(ids[0], Move::To(9)).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["c", "b", "a"]);
     }
 

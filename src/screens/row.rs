@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use freya::{icons::lucide, prelude::*};
 
 use crate::{
@@ -13,6 +15,10 @@ use crate::{
 
 const WIDE_HEIGHT: f32 = 76.;
 const NARROW_HEIGHT: f32 = 114.;
+/// How close to the ends of the list a dragged row makes it scroll, and by how much at most.
+const EDGE: f64 = 70.;
+const EDGE_STEP: f64 = 14.;
+const FRAME: Duration = Duration::from_millis(16);
 
 /// What the list is for, which decides the buttons of its rows.
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +29,24 @@ pub enum ListKind {
     Queue,
     Downloads,
     History,
+}
+
+/// A row of the queue on its way to another place.
+#[derive(Clone, Copy, PartialEq)]
+struct Drag {
+    episode: EpisodeId,
+    finger: Option<u64>,
+    /// Where the pointer is on the screen.
+    y: f64,
+    /// What to add to that and the scrolling to get the top of the row in the list.
+    to_top: f64,
+}
+
+fn finger(e: &Event<PointerEventData>) -> Option<u64> {
+    match e.data() {
+        PointerEventData::Touch(touch) => Some(touch.finger_id),
+        _ => None,
+    }
 }
 
 #[derive(PartialEq)]
@@ -39,17 +63,136 @@ impl Component for EpisodeList {
         } else {
             NARROW_HEIGHT
         };
-        VirtualScrollView::new_with_data(self.episodes.clone(), move |item, episodes| {
-            let view = episodes[item.index].clone();
-            rect()
-                .key(view.episode.id.0)
-                .width(Size::fill())
-                .height(Size::px(item.size))
-                .child(EpisodeRow { view, kind })
-        })
-        .length(self.episodes.len())
-        .item_size(height)
+        let engine = use_engine();
+        let mut refresh = use_consume::<Refresh>().0;
+        let mut scroll = use_scroll_controller(ScrollConfig::default);
+        let mut area = use_state(|| (0., 0.));
+        let mut drag = use_state(|| None::<Drag>);
+        let dragged = (*drag.read()).map(|drag| drag.episode);
+        use_side_effect_with_deps(&dragged, move |dragged| {
+            let dragged = *dragged;
+            if dragged.is_none() {
+                return;
+            }
+            spawn(async move {
+                loop {
+                    async_io::Timer::after(FRAME).await;
+                    let Some(drag) = drag.peek().filter(|d| Some(d.episode) == dragged) else {
+                        return;
+                    };
+                    let (top, bottom) = *area.peek();
+                    let above = (top + EDGE - drag.y).clamp(0., EDGE);
+                    let below = (drag.y - bottom + EDGE).clamp(0., EDGE);
+                    if above != below {
+                        let at = scroll.position().peek().y;
+                        scroll.scroll_to_y(at + (below - above) / EDGE * EDGE_STEP);
+                    }
+                }
+            });
+        });
+
+        let mut episodes = self.episodes.clone();
+        let row = f64::from(height);
+        let mut lifted = None;
+        if let Some(drag) = *drag.read()
+            && let Some(from) = episodes
+                .iter()
+                .position(|view| view.episode.id == drag.episode)
+        {
+            let last = (episodes.len() - 1) as f64 * row;
+            let top = (drag.y + scroll.position().read().y + drag.to_top).clamp(0., last);
+            let to = (top / row).round() as usize;
+            let view = episodes.remove(from);
+            episodes.insert(to, view);
+            lifted = Some((to, (top - to as f64 * row) as f32));
+        }
+        let length = episodes.len();
+        rect()
+            .expanded()
+            .on_sized(move |e: Event<SizedEventData>| {
+                area.set_if_modified((f64::from(e.area.min_y()), f64::from(e.area.max_y())));
+            })
+            .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
+                let held = *drag.peek();
+                if let Some(held) = held.filter(|held| held.finger == finger(&e)) {
+                    e.prevent_default();
+                    let y = e.global_location().y;
+                    drag.set(Some(Drag { y, ..held }));
+                }
+            })
+            .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
+                let held = *drag.peek();
+                if let Some(held) = held.filter(|held| held.finger == finger(&e)) {
+                    e.prevent_default();
+                    if let Some((to, _)) = lifted {
+                        engine.change(|library| library.move_in_queue(held.episode, Move::To(to)));
+                        *refresh.write() += 1;
+                    }
+                    drag.set(None);
+                }
+            })
+            .on_touch_cancel(move |_| drag.set_if_modified(None))
+            .child(
+                VirtualScrollView::new_with_data_controlled(
+                    (episodes, lifted),
+                    move |item, (episodes, lifted): &(Vec<EpisodeView>, Option<(usize, f32)>)| {
+                        let view = episodes[item.index].clone();
+                        let id = view.episode.id;
+                        let lifted = lifted.filter(|(index, _)| *index == item.index);
+                        let handle = (kind == ListKind::Queue).then(|| {
+                            let top = item.index as f64 * row;
+                            handle(move |e| {
+                                let y = e.global_location().y;
+                                drag.set(Some(Drag {
+                                    episode: id,
+                                    finger: finger(&e),
+                                    y,
+                                    to_top: top - y - scroll.position().peek().y,
+                                }));
+                            })
+                        });
+                        rect()
+                            .key(id.0)
+                            .horizontal()
+                            .content(Content::flex())
+                            .cross_align(Alignment::center())
+                            .width(Size::fill())
+                            .height(Size::px(item.size))
+                            .map(lifted, |el, (_, offset)| {
+                                el.offset_y(offset)
+                                    .layer(Layer::Relative(8))
+                                    .background(colors().raised)
+                            })
+                            .maybe_child(handle)
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.))
+                                    .height(Size::fill())
+                                    .child(EpisodeRow { view, kind }),
+                            )
+                    },
+                    scroll,
+                )
+                .length(length)
+                .item_size(height),
+            )
     }
+}
+
+/// What a row is dragged by.
+fn handle(mut on_grab: impl FnMut(Event<PointerEventData>) + 'static) -> Rect {
+    rect()
+        .width(Size::px(40.))
+        .height(Size::fill())
+        .center()
+        .cursor(CursorIcon::Grab)
+        .on_pointer_down(move |e: Event<PointerEventData>| {
+            if e.data().is_primary() {
+                e.stop_propagation();
+                on_grab(e);
+            }
+        })
+        .child(icon(lucide::grip_vertical(), 20., colors().dim))
 }
 
 #[derive(PartialEq)]
@@ -104,7 +247,16 @@ impl Component for EpisodeRow {
         let outer = rect()
             .expanded()
             .main_align(Alignment::center())
-            .padding((0., 12., 0., 20.))
+            .padding((
+                0.,
+                12.,
+                0.,
+                if self.kind == ListKind::Queue {
+                    0.
+                } else {
+                    20.
+                },
+            ))
             .cursor(CursorIcon::Pointer)
             .on_press(move |_| open(Route::Episode { id: id.0 }));
         if wide {
@@ -165,12 +317,6 @@ impl Component for Buttons {
             ListKind::Queue => {
                 buttons.push(act(lucide::arrow_up_to_line(), |engine, id| {
                     engine.change(|library| library.move_in_queue(id, Move::Top))
-                }));
-                buttons.push(act(lucide::arrow_up(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, Move::Up))
-                }));
-                buttons.push(act(lucide::arrow_down(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, Move::Down))
                 }));
                 buttons.push(act(lucide::arrow_down_to_line(), |engine, id| {
                     engine.change(|library| library.move_in_queue(id, Move::Bottom))
