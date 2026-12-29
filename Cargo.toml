@@ -3,6 +3,7 @@ name = "podmaster"
 version = "0.0.0"
 edition = "2024"
 description = "A podcast player for desktop and Android"
+license = "AGPL-3.0-or-later"
 publish = false
 
 [lib]

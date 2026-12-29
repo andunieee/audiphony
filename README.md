@@ -76,3 +76,7 @@ The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from
 - `src/system.rs`: links, sharing and file dialogs.
 - `src/player/`: the queue-driven player, over libmpv on the desktop and `PlaybackService` on Android.
 - `src/app.rs`, `src/ui.rs`, `src/screens/`: the interface.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE)

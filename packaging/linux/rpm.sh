@@ -10,7 +10,7 @@ Name: podmaster
 Version: $version
 Release: 1
 Summary: Podcast player for RSS, nostr and YouTube
-License: LicenseRef-Unspecified
+License: AGPL-3.0-or-later
 URL: https://github.com/andunieee/podmaster
 Requires: libxkbcommon.so.0()(64bit)
 Requires: libmpv.so.2()(64bit)
