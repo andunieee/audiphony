@@ -1,0 +1,123 @@
+use freya::{icons::lucide, prelude::*};
+
+use crate::{
+    app::{Route, open},
+    player::Command,
+    ui::*,
+};
+
+pub const BACK_MS: i64 = 15_000;
+pub const FORWARD_MS: i64 = 30_000;
+
+#[derive(PartialEq)]
+pub struct PlayerScreen;
+
+impl Component for PlayerScreen {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let player = use_consume::<Playing>().0;
+        let player = player.read();
+        let Some(now) = &player.now else {
+            return rect()
+                .expanded()
+                .child(header("Player", true, vec![]))
+                .child(empty("Nothing is playing."));
+        };
+        let (episode, podcast) = (now.episode, now.podcast);
+        let own = loaded(engine.library().podcast(podcast)).is_some_and(|p| p.speed.is_some());
+        let speed = player.speed;
+        let (pick, step) = (engine.clone(), engine.clone());
+
+        let title = rect()
+            .width(Size::fill())
+            .cross_align(Alignment::center())
+            .spacing(6.)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| open(Route::Episode { id: episode.0 }))
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .font_size(19.)
+                            .font_weight(FontWeight::BOLD)
+                            .text_align(TextAlign::Center)
+                            .max_lines(3)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .text(now.title.clone()),
+                    ),
+            )
+            .child(
+                rect()
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| open(Route::Podcast { id: podcast.0 }))
+                    .child(line(now.podcast_title.clone(), 15., colors.dim)),
+            )
+            .map(player.error.clone(), |el, error| {
+                el.child(label().font_size(14.).color(colors.error).text(error))
+            });
+        let controls = rect()
+            .horizontal()
+            .cross_align(Alignment::center())
+            .spacing(14.)
+            .child(command_button(&engine, lucide::square(), 44., || {
+                Command::Stop
+            }))
+            .child(command_button(&engine, lucide::rotate_ccw(), 50., || {
+                Command::SeekBy(-BACK_MS)
+            }))
+            .child(play_button(&engine, &player, 68.))
+            .child(command_button(&engine, lucide::rotate_cw(), 50., || {
+                Command::SeekBy(FORWARD_MS)
+            }))
+            .child(command_button(&engine, lucide::skip_forward(), 44., || {
+                Command::Next
+            }));
+        let speeds = rect()
+            .width(Size::fill())
+            .max_width(Size::px(420.))
+            .cross_align(Alignment::center())
+            .spacing(14.)
+            .child(speed_stepper(speed, move |speed| {
+                step.change(|library| {
+                    if own {
+                        library.set_podcast_speed(podcast, Some(speed))
+                    } else {
+                        library.set_speed(speed)
+                    }
+                })
+            }))
+            .child(segmented(
+                &["All podcasts", "This podcast"],
+                usize::from(own),
+                move |i| {
+                    pick.change(|library| {
+                        library.set_podcast_speed(podcast, (i == 1).then_some(speed))
+                    })
+                },
+            ));
+
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .child(header("Player", true, vec![]))
+            .child(
+                rect().width(Size::fill()).height(Size::flex(1.)).child(
+                    ScrollView::new().child(
+                        rect()
+                            .width(Size::fill())
+                            .padding((8., 20., 24., 20.))
+                            .spacing(24.)
+                            .cross_align(Alignment::center())
+                            .child(cover(&engine, now.cover.as_deref(), 240.))
+                            .child(title)
+                            .child(SeekBar)
+                            .child(controls)
+                            .child(speeds),
+                    ),
+                ),
+            )
+    }
+}

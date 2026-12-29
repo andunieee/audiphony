@@ -1,0 +1,123 @@
+use freya::prelude::*;
+
+use super::row::{DownloadButton, PlayButton, QueueButton, summary};
+use crate::{
+    app::{Route, open},
+    fmt,
+    store::{DownloadState, EpisodeId, NotesFormat},
+    ui::*,
+};
+
+#[derive(PartialEq)]
+pub struct EpisodeScreen {
+    pub id: u64,
+}
+
+impl Component for EpisodeScreen {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let id = EpisodeId(self.id);
+        use_hook(|| {
+            let unseen = loaded(engine.library().episode(id)).is_some_and(|v| !v.episode.seen);
+            if unseen {
+                engine.change(|library| library.see(id));
+            }
+        });
+        let Some(view) = loaded(engine.library().episode(id)) else {
+            return rect()
+                .expanded()
+                .child(header("Episode", true, vec![]))
+                .child(empty("This episode is gone."));
+        };
+        let notes = loaded(engine.library().note(id)).map(|note| match note.format {
+            NotesFormat::Html => fmt::html_to_text(&note.text),
+            NotesFormat::Markdown => note.text,
+        });
+        let podcast = view.episode.podcast.0;
+        let played = view.played;
+        let download = view.download.as_ref().map(|d| d.state.clone());
+
+        let top = rect()
+            .horizontal()
+            .width(Size::fill())
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .spacing(16.)
+            .cursor(CursorIcon::Pointer)
+            .on_press(move |_| open(Route::Podcast { id: podcast }))
+            .child(cover(&engine, view.cover.as_deref(), 92.))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(5.)
+                    .child(line(view.podcast.clone(), 15., colors.text))
+                    .child(line(summary(&view, false), 13., colors.dim)),
+            );
+        let mark = engine.clone();
+        let remove = engine.clone();
+        let buttons = rect()
+            .horizontal()
+            .width(Size::fill())
+            .cross_align(Alignment::center())
+            .spacing(8.)
+            .child(PlayButton { id })
+            .child(QueueButton { view: view.clone() })
+            .child(DownloadButton { view: view.clone() })
+            .child(text_button(
+                if played {
+                    "Mark as unplayed"
+                } else {
+                    "Mark as played"
+                },
+                false,
+                move || mark.change(|library| library.set_played(id, !played)),
+            ));
+
+        let mut content = vec![
+            top.into_element(),
+            label()
+                .font_size(20.)
+                .font_weight(FontWeight::BOLD)
+                .text(view.episode.title.clone())
+                .into_element(),
+            buttons.into_element(),
+        ];
+        match download {
+            Some(DownloadState::Done) => content.push(
+                text_button("Delete the download", false, move || {
+                    remove.remove_download(id)
+                })
+                .into_element(),
+            ),
+            Some(DownloadState::Failed { reason }) => content.push(
+                label()
+                    .font_size(13.)
+                    .color(colors.error)
+                    .text(format!("The download failed: {reason}"))
+                    .into_element(),
+            ),
+            _ => {}
+        }
+        if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
+            content.push(
+                SelectableText::new()
+                    .width(Size::fill())
+                    .font_size(15.)
+                    .line_height(1.45)
+                    .span(notes)
+                    .into_element(),
+            );
+        }
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .child(header("Episode", true, vec![]))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(page(content)),
+            )
+    }
+}

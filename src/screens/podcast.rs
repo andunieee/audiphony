@@ -1,0 +1,159 @@
+use freya::{icons::lucide, prelude::*, router::RouterContext};
+
+use super::row::{EpisodeList, ListKind};
+use crate::{app::Route, fmt, store::PodcastId, ui::*};
+
+#[derive(PartialEq)]
+pub struct PodcastScreen {
+    pub id: u64,
+}
+
+impl Component for PodcastScreen {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let id = PodcastId(self.id);
+        let mut about = use_state(|| false);
+        let mut leaving = use_state(|| false);
+        let Some(podcast) = loaded(engine.library().podcast(id)) else {
+            return rect()
+                .expanded()
+                .child(header("Podcast", true, vec![]))
+                .child(empty("This podcast is gone."));
+        };
+        let episodes = loaded(engine.library().episodes_of(id));
+        let global = loaded(engine.library().speed());
+
+        let top = rect()
+            .horizontal()
+            .width(Size::fill())
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .padding((0., 20., 14., 20.))
+            .spacing(16.)
+            .child(cover(&engine, podcast.image.as_deref(), 92.))
+            .child(
+                rect()
+                    .width(Size::flex(1.))
+                    .spacing(5.)
+                    .child(line(
+                        podcast.author.clone().unwrap_or_default(),
+                        14.,
+                        colors.text,
+                    ))
+                    .child(line(
+                        format!("{} episodes", episodes.len()),
+                        13.,
+                        colors.dim,
+                    ))
+                    .maybe(podcast.checked_at > 0, |el| {
+                        el.child(line(
+                            format!(
+                                "Checked {} {}",
+                                fmt::day(podcast.checked_at),
+                                fmt::time(podcast.checked_at)
+                            ),
+                            13.,
+                            colors.dim,
+                        ))
+                    })
+                    .map(podcast.error.clone(), |el, error| {
+                        el.child(line(error, 13., colors.error))
+                    }),
+            );
+
+        let settings_button = icon_button(
+            if about() {
+                lucide::x()
+            } else {
+                lucide::settings_2()
+            },
+            colors.text,
+            move || about.toggle(),
+        );
+        let content = if about() {
+            let own = podcast.speed.is_some();
+            let speed = podcast.speed.unwrap_or(global);
+            let set = {
+                let engine = engine.clone();
+                move |speed: Option<u16>| {
+                    engine.change(|library| library.set_podcast_speed(id, speed))
+                }
+            };
+            let (pick, step) = (set.clone(), set);
+            let remove = engine.clone();
+            page(vec![
+                segmented(&["Global speed", "Own speed"], usize::from(own), move |i| {
+                    pick((i == 1).then_some(speed))
+                })
+                .into_element(),
+                setting(
+                    "Playback speed",
+                    if own {
+                        "Only for this podcast"
+                    } else {
+                        "As in the settings"
+                    },
+                    if own {
+                        speed_stepper(speed, move |speed| step(Some(speed))).into_element()
+                    } else {
+                        line(fmt::speed(speed), 17., colors.dim).into_element()
+                    },
+                )
+                .into_element(),
+                SelectableText::new()
+                    .width(Size::fill())
+                    .font_size(14.)
+                    .span(fmt::html_to_text(&podcast.description))
+                    .into_element(),
+                SelectableText::new()
+                    .width(Size::fill())
+                    .font_size(13.)
+                    .span(podcast.source.address())
+                    .into_element(),
+                text_button(
+                    if leaving() {
+                        "Really unsubscribe? Its progress and downloads go too"
+                    } else {
+                        "Unsubscribe"
+                    },
+                    false,
+                    move || {
+                        if leaving() {
+                            RouterContext::get().replace(Route::Podcasts);
+                            remove.unsubscribe(id);
+                        } else {
+                            leaving.set(true);
+                        }
+                    },
+                )
+                .into_element(),
+            ])
+            .into_element()
+        } else if episodes.is_empty() {
+            empty("This podcast has no episodes.").into_element()
+        } else {
+            EpisodeList {
+                episodes,
+                kind: ListKind::Podcast,
+            }
+            .into_element()
+        };
+
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .child(header(
+                podcast.title,
+                true,
+                vec![settings_button.into_element()],
+            ))
+            .child(top)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(content),
+            )
+    }
+}

@@ -1,0 +1,149 @@
+//! The screens, drawn headless: `just shots`.
+
+use std::{path::PathBuf, time::Duration};
+
+use freya::{prelude::*, router::*};
+
+use crate::{
+    app::{Route, use_app},
+    engine::Engine,
+    feed::{Feed, FeedEpisode, Validators},
+    library::{Library, now},
+    store::*,
+    ui::theme,
+};
+
+const SIZES: [(&str, f32, f32); 2] = [("phone", 390., 844.), ("desktop", 1100., 720.)];
+
+fn feed(title: &str, count: u64) -> Feed {
+    Feed {
+        title: title.into(),
+        author: Some("The Example Network".into()),
+        description: "<p>A show about <b>examples</b>.</p><p>Every week.</p>".into(),
+        website: None,
+        image: None,
+        episodes: (0..count)
+            .map(|i| FeedEpisode {
+                guid: format!("{i}"),
+                title: format!("Episode {i}: how an example with a rather long title gets shown"),
+                audio: vec![Audio {
+                    url: format!("https://example.com/{i}.mp3"),
+                    mime: None,
+                }],
+                image: None,
+                link: None,
+                duration_ms: Some((20 + i * 7) * 60_000),
+                published: now() - (count - i) * 86_400 * 3,
+                notes: "<p>In this episode we talk about examples.</p><ul><li>One</li><li>Two &amp; three</li></ul>".into(),
+                notes_format: NotesFormat::Html,
+            })
+            .collect(),
+    }
+}
+
+fn fill(library: &Library) -> anyhow::Result<PodcastId> {
+    let mut first = None;
+    for title in ["Example Hour", "Naps and Other Sports"] {
+        let source = Source::Rss {
+            url: format!("https://example.com/{title}"),
+        };
+        let id = library.add_podcast(source, &feed(title, 30), Validators::default())?;
+        library.update_podcast(id, &feed(title, 33), Validators::default())?;
+        first.get_or_insert(id);
+    }
+    let id = first.unwrap();
+    let episodes: Vec<_> = (library.episodes_of(id)?.iter())
+        .map(|e| e.episode.id)
+        .collect();
+    for id in &episodes[5..9] {
+        library.enqueue(*id, false)?;
+    }
+    for id in &episodes[5..8] {
+        library.start_download(*id)?;
+    }
+    library.end_download(episodes[5], Ok(("5.mp3".into(), 48_000_000)))?;
+    library.end_download(episodes[6], Err("The server sent a page".into()))?;
+    library.end_download(episodes[7], Ok(("7.mp3".into(), 52_000_000)))?;
+    library.add_log(
+        LogKind::Feed,
+        "Example Hour".into(),
+        "3 new episodes".into(),
+        true,
+    )?;
+    library.add_log(
+        LogKind::Audio,
+        "Episode 6".into(),
+        "The server sent a page".into(),
+        false,
+    )?;
+    library.finish(episodes[10])?;
+    library.save_progress(episodes[9], 12 * 60_000, None)?;
+    library.set_current(Some(episodes[9]))?;
+    Ok(id)
+}
+
+#[test]
+#[ignore = "writes pictures"]
+fn shots() {
+    let dir = std::env::temp_dir().join(format!("podmaster-shots-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = fill(&Library::open(&dir.join("podmaster.redb")).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let episode = engine.library().episodes_of(id).unwrap()[4].episode.id;
+    let out = std::env::var_os("SHOTS_DIR").map_or("target/shots".into(), PathBuf::from);
+    std::fs::create_dir_all(&out).unwrap();
+    for (name, route) in [
+        ("inbox", Route::Inbox),
+        ("podcasts", Route::Podcasts),
+        ("podcast", Route::Podcast { id: id.0 }),
+        ("episode", Route::Episode { id: episode.0 }),
+        ("queue", Route::Queue),
+        ("downloads", Route::Downloads),
+        ("history", Route::History),
+        ("player", Route::Player),
+        ("add", Route::Add),
+        ("settings", Route::Settings),
+    ] {
+        for (i, (size, width, height)) in SIZES.into_iter().enumerate() {
+            let (engine, route) = (engine.clone(), route.clone());
+            let app = move || {
+                use_init_theme(|| theme(i == 0));
+                use_app(engine.clone());
+                let route = route.clone();
+                Router::<Route>::new(move || {
+                    RouterConfig::default().with_initial_path(route.clone())
+                })
+                .into_element()
+            };
+            let (mut runner, _) =
+                freya_testing::TestingRunner::new(app, Size2D::new(width, height), |_| {}, 1.);
+            runner.sync_and_update();
+            runner.poll(Duration::from_millis(10), Duration::from_millis(150));
+            runner.sync_and_update();
+            runner.render_to_file(out.join(format!("{name}-{size}.png")));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tabs_answer_to_touch() {
+    let dir = std::env::temp_dir().join(format!("podmaster-touch-{}", std::process::id()));
+    let engine = Engine::start(&dir).unwrap();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(engine.clone());
+        Router::<Route>::new(RouterConfig::default).into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(390., 844.), |_| {}, 1.);
+    runner.sync_and_update();
+    runner.press_touch_at((117., 815.));
+    runner.release_touch_at((117., 815.));
+    runner.sync_and_update();
+    let shown = runner.find(|_, element| {
+        Label::try_downcast(element).filter(|label| label.text == "No podcasts yet.")
+    });
+    assert!(shown.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

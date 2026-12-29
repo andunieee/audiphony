@@ -1,0 +1,491 @@
+use std::path::PathBuf;
+
+use freya::{icons::lucide, prelude::*, router::*};
+
+use crate::{
+    engine::Engine,
+    player::{Command, PlayerState, Status},
+    screens::*,
+    ui::*,
+};
+
+const SIDEBAR_FROM: f32 = 760.;
+const CONTENT_WIDTH: f32 = 860.;
+const TOAST_MS: u64 = 5_000;
+
+#[cfg(target_os = "android")]
+fn data_dir() -> PathBuf {
+    crate::android::data_dir().unwrap_or_else(|| "podmaster".into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn data_dir() -> PathBuf {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    var("PODMASTER_HOME")
+        .or_else(|| var("XDG_DATA_HOME").map(|dir| dir.join("podmaster")))
+        .or_else(|| var("HOME").map(|dir| dir.join(".local/share/podmaster")))
+        .unwrap_or_else(|| "podmaster-data".into())
+}
+
+pub fn start_engine() -> Result<Engine, String> {
+    let engine = Engine::start(&data_dir()).map_err(|e| format!("{e:#}"))?;
+    engine.keep_fresh();
+    Ok(engine)
+}
+
+#[cfg(target_os = "android")]
+use crate::android::use_dark;
+
+#[cfg(not(target_os = "android"))]
+fn use_dark() -> bool {
+    let window = Platform::get().current_window();
+    *window.preferred_theme.read() == PreferredTheme::Dark
+}
+
+pub fn app(engine: Result<Engine, String>) -> Element {
+    let dark = use_dark();
+    let mut shown_theme = use_init_theme(|| theme(dark));
+    use_side_effect_with_deps(&dark, move |dark| {
+        if shown_theme.peek().name != theme(*dark).name {
+            shown_theme.set(theme(*dark));
+        }
+    });
+    match engine {
+        Ok(engine) => {
+            use_app(engine);
+            Router::<Route>::new(RouterConfig::default).into_element()
+        }
+        Err(error) => rect()
+            .expanded()
+            .theme_background()
+            .child(empty(format!("Podmaster could not start: {error}")))
+            .into_element(),
+    }
+}
+
+/// Provides the engine and what it tells to the screens.
+pub fn use_app(engine: Engine) {
+    let refresh = use_state(|| 0u64);
+    let refreshing = use_state(|| false);
+    let downloading = use_state(Default::default);
+    let playing = use_state(|| engine.player().state().borrow().clone());
+    let current = use_state(|| current_of(&engine.player().state().borrow()));
+    let wide = use_state(|| false);
+    use_provide_context(move || Refresh(refresh));
+    use_provide_context(move || Refreshing(refreshing));
+    use_provide_context(move || Downloading(downloading));
+    use_provide_context(move || Playing(playing));
+    use_provide_context(move || Current(current));
+    use_provide_context(move || Wide(wide));
+    use_hook(|| {
+        follow(engine.changes(), refresh);
+        follow(engine.refreshing(), refreshing);
+        follow(engine.progress(), downloading);
+        let mut states = engine.player().state();
+        let (mut playing, mut current) = (playing, current);
+        spawn(async move {
+            while states.changed().await.is_ok() {
+                let state = states.borrow_and_update().clone();
+                current.set_if_modified(current_of(&state));
+                playing.set_if_modified(state);
+            }
+        });
+    });
+    use_provide_context(move || engine);
+}
+
+fn current_of(state: &PlayerState) -> (Option<crate::store::EpisodeId>, crate::player::Status) {
+    (state.now.as_ref().map(|now| now.episode), state.status)
+}
+
+fn follow<T: Clone + PartialEq + 'static>(
+    mut from: tokio::sync::watch::Receiver<T>,
+    mut to: State<T>,
+) {
+    spawn(async move {
+        loop {
+            let value = from.borrow_and_update().clone();
+            to.set_if_modified(value);
+            if from.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+#[derive(Routable, Clone, PartialEq)]
+#[rustfmt::skip]
+pub enum Route {
+    #[layout(Shell)]
+        #[route("/", InboxScreen)]
+        Inbox,
+        #[route("/podcasts", PodcastsScreen)]
+        Podcasts,
+        #[route("/podcasts/add", AddScreen)]
+        Add,
+        #[route("/podcast/:id", PodcastScreen)]
+        Podcast { id: u64 },
+        #[route("/episode/:id", EpisodeScreen)]
+        Episode { id: u64 },
+        #[route("/queue", QueueScreen)]
+        Queue,
+        #[route("/downloads", DownloadsScreen)]
+        Downloads,
+        #[route("/history", HistoryScreen)]
+        History,
+        #[route("/player", PlayerScreen)]
+        Player,
+        #[route("/settings", SettingsScreen)]
+        Settings,
+}
+
+const TABS: [(Route, &str, fn() -> Bytes); 5] = [
+    (Route::Inbox, "Inbox", lucide::inbox),
+    (Route::Podcasts, "Podcasts", lucide::podcast),
+    (Route::Queue, "Queue", lucide::list_music),
+    (Route::Downloads, "Downloads", lucide::download),
+    (Route::History, "History", lucide::history),
+];
+
+impl Route {
+    fn tab(&self) -> Option<Route> {
+        match self {
+            Route::Add | Route::Podcast { .. } => Some(Route::Podcasts),
+            Route::Episode { .. } | Route::Player | Route::Settings => None,
+            tab => Some(tab.clone()),
+        }
+    }
+}
+
+/// Opens a screen over this one, unless it is this one.
+pub fn open(route: Route) {
+    let router = RouterContext::get();
+    if router.current::<Route>() != route {
+        router.push(route);
+    }
+}
+
+fn go(route: Route) {
+    let router = RouterContext::get();
+    if router.current::<Route>() != route {
+        router.replace(route);
+    }
+}
+
+fn back() {
+    let router = RouterContext::get();
+    if router.can_go_back() {
+        router.go_back();
+    } else if router.current::<Route>() != Route::Inbox {
+        router.replace(Route::Inbox);
+    } else {
+        #[cfg(target_os = "android")]
+        crate::android::call_activity(jni::jni_str!("leave"));
+    }
+}
+
+#[derive(PartialEq)]
+struct Shell;
+
+impl Component for Shell {
+    fn render(&self) -> impl IntoElement {
+        let colors = colors();
+        let insets = crate::insets::use_insets();
+        let mut wide_state = use_consume::<Wide>().0;
+        let wide = wide_state();
+        let route = use_route::<Route>();
+        let engine = use_engine();
+        let (current, status) = *use_consume::<Current>().0.read();
+        let playing = current.is_some();
+        let running = matches!(status, Status::Playing | Status::Loading);
+
+        let outlet = rect()
+            .key("outlet")
+            .width(if wide { Size::flex(1.) } else { Size::fill() })
+            .height(if wide { Size::fill() } else { Size::flex(1.) })
+            .cross_align(Alignment::center())
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .max_width(Size::px(CONTENT_WIDTH))
+                    .height(Size::fill())
+                    .child(Outlet::<Route>::new()),
+            )
+            .child(Toast);
+        let show_mini = playing && route != Route::Player;
+
+        let root = rect()
+            .native_router()
+            .expanded()
+            .content(Content::flex())
+            .theme_background()
+            .theme_color()
+            .padding((insets.top, insets.right, insets.bottom, insets.left))
+            .on_sized(move |e: Event<SizedEventData>| {
+                wide_state.set_if_modified(e.area.width() >= SIDEBAR_FROM)
+            })
+            .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                let Key::Named(key) = &e.key else {
+                    return;
+                };
+                // A native activity gets the media keys before the media session does.
+                let command = match key {
+                    NamedKey::BrowserBack => return back(),
+                    NamedKey::MediaPlayPause | NamedKey::HeadsetHook => Command::Toggle,
+                    NamedKey::MediaPlay if !running => Command::Toggle,
+                    NamedKey::MediaPause if running => Command::Toggle,
+                    NamedKey::MediaTrackNext => Command::Next,
+                    NamedKey::MediaStop => Command::Stop,
+                    NamedKey::MediaRewind => Command::SeekBy(-BACK_MS),
+                    NamedKey::MediaFastForward => Command::SeekBy(FORWARD_MS),
+                    _ => return,
+                };
+                engine.player().send(command);
+            });
+        if wide {
+            root.child(
+                rect()
+                    .key("body")
+                    .horizontal()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .content(Content::flex())
+                    .child(sidebar(&route, &colors))
+                    .child(outlet),
+            )
+            .maybe(show_mini, |el| el.child(PlayerBar))
+        } else {
+            root.child(outlet)
+                .maybe(show_mini, |el| el.child(MiniPlayer))
+                .child(dock(&route, &colors))
+        }
+    }
+}
+
+fn sidebar(route: &Route, colors: &Colors) -> Rect {
+    let row = |to: Route, text: &'static str, glyph: fn() -> Bytes| {
+        let active = route.tab().as_ref() == Some(&to) || *route == to;
+        let color = if active { ACCENT } else { colors.dim };
+        rect()
+            .key(text)
+            .horizontal()
+            .width(Size::fill())
+            .padding((11., 12.))
+            .spacing(12.)
+            .cross_align(Alignment::center())
+            .corner_radius(12.)
+            .maybe(active, |el| el.background(ACCENT.with_a(30)))
+            .cursor(CursorIcon::Pointer)
+            .on_press(move |_| go(to.clone()))
+            .child(icon(glyph(), 20., color))
+            .child(line(
+                text,
+                15.,
+                if active { colors.text } else { colors.dim },
+            ))
+    };
+    rect()
+        .key("nav")
+        .width(Size::px(208.))
+        .height(Size::fill())
+        .content(Content::flex())
+        .padding(14.)
+        .spacing(4.)
+        .background(colors.surface)
+        .child(
+            line("Podmaster", 21., colors.text)
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .margin((6., 12., 18., 12.)),
+        )
+        .children(
+            TABS.into_iter()
+                .map(|(to, text, glyph)| row(to, text, glyph).into_element()),
+        )
+        .child(rect().height(Size::flex(1.)))
+        .child(row(Route::Settings, "Settings", lucide::settings))
+}
+
+fn dock(route: &Route, colors: &Colors) -> Rect {
+    let tab = route.tab();
+    rect()
+        .key("nav")
+        .horizontal()
+        .width(Size::fill())
+        .height(Size::px(62.))
+        .content(Content::flex())
+        .background(colors.surface)
+        .children(TABS.into_iter().map(|(to, text, glyph)| {
+            let color = if tab.as_ref() == Some(&to) {
+                ACCENT
+            } else {
+                colors.dim
+            };
+            rect()
+                .key(text)
+                .width(Size::flex(1.))
+                .height(Size::fill())
+                .center()
+                .spacing(4.)
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |_| go(to.clone()))
+                .child(icon(glyph(), 22., color))
+                .child(line(text, 11., color))
+                .into_element()
+        }))
+}
+
+fn now_playing(engine: &Engine, player: &PlayerState, colors: &Colors, size: f32) -> Rect {
+    let now = player.now.as_ref();
+    let (text, color) = match &player.error {
+        Some(error) => (error.clone(), colors.error),
+        None => (
+            now.map(|n| n.podcast_title.clone()).unwrap_or_default(),
+            colors.dim,
+        ),
+    };
+    rect()
+        .horizontal()
+        .width(Size::flex(1.))
+        .content(Content::flex())
+        .cross_align(Alignment::center())
+        .spacing(10.)
+        .cursor(CursorIcon::Pointer)
+        .on_press(|_| open(Route::Player))
+        .child(cover(engine, now.and_then(|n| n.cover.as_deref()), size))
+        .child(
+            rect()
+                .width(Size::flex(1.))
+                .spacing(2.)
+                .child(line(
+                    now.map(|n| n.title.clone()).unwrap_or_default(),
+                    14.,
+                    colors.text,
+                ))
+                .child(line(text, 12., color)),
+        )
+}
+
+/// What plays, over the bottom bar.
+#[derive(PartialEq)]
+struct MiniPlayer;
+
+impl Component for MiniPlayer {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let player = use_consume::<Playing>().0;
+        let player = player.read();
+        let done = player.position_ms as f32 / player.duration_ms.unwrap_or(0).max(1) as f32;
+        rect()
+            .width(Size::fill())
+            .background(colors.surface)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(2.))
+                    .background(colors.border)
+                    .child(
+                        rect()
+                            .width(Size::percent(done.clamp(0., 1.) * 100.))
+                            .height(Size::px(2.))
+                            .background(ACCENT),
+                    ),
+            )
+            .child(
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .height(Size::px(60.))
+                    .content(Content::flex())
+                    .cross_align(Alignment::center())
+                    .padding((0., 12.))
+                    .spacing(8.)
+                    .child(now_playing(&engine, &player, &colors, 44.))
+                    .child(play_button(&engine, &player, 42.)),
+            )
+    }
+}
+
+/// What plays, at the bottom of wide windows.
+#[derive(PartialEq)]
+struct PlayerBar;
+
+impl Component for PlayerBar {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let player = use_consume::<Playing>().0;
+        let player = player.read();
+        rect()
+            .horizontal()
+            .width(Size::fill())
+            .height(Size::px(76.))
+            .content(Content::flex())
+            .cross_align(Alignment::center())
+            .padding((0., 16.))
+            .spacing(14.)
+            .background(colors.surface)
+            .child(now_playing(&engine, &player, &colors, 52.))
+            .child(command_button(&engine, lucide::rotate_ccw(), 38., || {
+                Command::SeekBy(-BACK_MS)
+            }))
+            .child(play_button(&engine, &player, 46.))
+            .child(command_button(&engine, lucide::rotate_cw(), 38., || {
+                Command::SeekBy(FORWARD_MS)
+            }))
+            .child(command_button(&engine, lucide::skip_forward(), 38., || {
+                Command::Next
+            }))
+            .child(rect().width(Size::flex(1.2)).child(SeekBar))
+    }
+}
+
+/// What went wrong, for a few seconds.
+#[derive(PartialEq)]
+struct Toast;
+
+impl Component for Toast {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_engine();
+        let colors = colors();
+        let mut shown = use_state(|| None::<(u64, String)>);
+        use_hook(|| {
+            let mut notices = engine.notices();
+            spawn(async move {
+                let mut id = 0;
+                loop {
+                    use tokio::sync::broadcast::error::RecvError;
+                    let text = match notices.recv().await {
+                        Ok(text) => text,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return,
+                    };
+                    id += 1;
+                    let this = id;
+                    shown.set(Some((this, text)));
+                    spawn(async move {
+                        async_io::Timer::after(std::time::Duration::from_millis(TOAST_MS)).await;
+                        if shown.peek().as_ref().is_some_and(|(id, _)| *id == this) {
+                            shown.set(None);
+                        }
+                    });
+                }
+            });
+        });
+        let text = shown.read().as_ref().map(|(_, text)| text.clone());
+        rect()
+            .layer(Layer::Overlay)
+            .position(Position::new_absolute().bottom(16.).left(16.).right(16.))
+            .map(text, |el, text| {
+                el.child(
+                    rect()
+                        .width(Size::fill())
+                        .padding(14.)
+                        .corner_radius(12.)
+                        .background(colors.error)
+                        .on_press(move |_| shown.set(None))
+                        .child(label().font_size(14.).color(Color::WHITE).text(text)),
+                )
+            })
+    }
+}
