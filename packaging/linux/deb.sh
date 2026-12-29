@@ -12,7 +12,7 @@ Version: $version
 Architecture: amd64
 Maintainer: andunie <andunie@cassis.cash>
 Installed-Size: $(du -sk "$dir" | cut -f1)
-Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libfontconfig1, libfreetype6, libegl1, libgl1, libxkbcommon0, libmpv2 | libmpv1
+Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libfontconfig1, libfreetype6, libegl1, libgl1, libxkbcommon0, libmpv2
 Recommends: libwayland-client0, libwayland-egl1, libx11-xcb1, libxcursor1, libxi6, libxrandr2, yt-dlp
 Section: sound
 Priority: optional

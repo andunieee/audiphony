@@ -27,7 +27,7 @@ Get the file for your system from the [latest release](https://github.com/anduni
 
 | System | File | Notes |
 | --- | --- | --- |
-| Debian, Ubuntu | `.deb` | `sudo apt install ./podmaster-*.deb` |
+| Debian 12+, Ubuntu 24.04+ | `.deb` | `sudo apt install ./podmaster-*.deb` |
 | Fedora | `.rpm` | `sudo dnf install ./podmaster-*.rpm`; libmpv comes from [RPM Fusion](https://rpmfusion.org) if Fedora lacks it |
 | Arch | `.pkg.tar.zst` | `sudo pacman -U podmaster-*.pkg.tar.zst` |
 | Other Linux | `.AppImage`, `.tar.gz` | needs libmpv, usually in the package `mpv` or `libmpv2` |
