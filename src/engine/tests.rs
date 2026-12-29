@@ -504,3 +504,180 @@ fn imports_from_antennapod() {
     assert!(backup.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn podcast_at(place: Place) -> PodcastId {
+    match place {
+        Place::Podcast(id) => id,
+        Place::Episode(id) => panic!("{id:?}"),
+    }
+}
+
+fn episode_at(place: Place) -> EpisodeId {
+    match place {
+        Place::Episode(id) => id,
+        Place::Podcast(id) => panic!("{id:?}"),
+    }
+}
+
+#[test]
+fn plays_without_subscribing() {
+    let dir = temp_dir("preview");
+    let server = Server::start();
+    server.serve_feed(&["one", "two", "three"]);
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let library = engine.library();
+    let look = || rt.block_on(engine.look_up(format!("{}/feed", server.url)));
+    let id = podcast_at(look().unwrap());
+    let episodes = engine.episodes_of(id).unwrap();
+    assert_eq!((id, episodes.len()), (podcast_at(look().unwrap()), 3));
+    assert!(library.podcasts().unwrap().is_empty());
+    engine.set_sort(id, Sort::Oldest);
+
+    let two = &episodes[1];
+    assert!(engine.notes(two.episode.id).unwrap().is_some());
+    for _ in 0..2 {
+        engine.act(two.episode.id, |engine, id| {
+            engine.change(|library| library.enqueue(id, false));
+        });
+    }
+    wait("the queue", || !library.queue_ids().is_empty());
+    let kept = engine.current_podcast(id);
+    assert_ne!(kept, id);
+    assert_eq!(podcast_at(look().unwrap()), kept);
+    let podcast = library.podcast(kept).unwrap().unwrap();
+    assert!(podcast.archived && podcast.sort == Sort::Oldest);
+    assert_eq!(library.episodes_of(kept).unwrap().len(), 3);
+    assert_eq!(library.queue().unwrap()[0].episode.title, "two");
+    assert_eq!(
+        library.queue_ids(),
+        [engine.current_episode(two.episode.id)]
+    );
+    assert!(library.inbox().unwrap().is_empty());
+
+    engine.subscribe_here(id);
+    assert!(!library.podcast(kept).unwrap().unwrap().archived);
+    assert_eq!(library.podcasts().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_episode_does_not_hide_the_others() {
+    use crate::feed::youtube::tests::{channel, fake, say};
+
+    let dir = temp_dir("single");
+    let tool = dir.join("tool");
+    let youtube = fake(&tool);
+    let net = Net {
+        youtube,
+        ..Net::new(http_client().unwrap())
+    };
+    let engine = Engine::with(&dir.join("data"), net).unwrap();
+    let rt = Runtime::new().unwrap();
+    let library = engine.library();
+    let video = |id: &str| {
+        let video = serde_json::json!({"id": id, "title": id, "channel": "Show",
+            "channel_id": "UCabc", "timestamp": now(), "url": "http://127.0.0.1:1/x"});
+        video.to_string()
+    };
+    let link = |id: &str| format!("https://youtu.be/{id}");
+    let old = now() - 90 * 24 * 60 * 60;
+
+    say(&tool, &video("new"), "");
+    let id = episode_at(rt.block_on(engine.look_up(link("new"))).unwrap());
+    assert!(library.podcasts().unwrap().is_empty());
+    engine.act(id, |engine, id| {
+        engine.change(|library| library.enqueue(id, false));
+    });
+    wait("the queue", || !library.queue_ids().is_empty());
+    let podcast = library.podcasts().unwrap().remove(0).podcast;
+    assert!(podcast.archived && podcast.is_partial());
+    assert_eq!(library.episodes_of(podcast.id).unwrap().len(), 1);
+    assert_eq!(
+        episode_at(rt.block_on(engine.look_up(link("new"))).unwrap()),
+        library.queue_ids()[0]
+    );
+
+    say(
+        &tool,
+        &channel(&[("new", now()), ("mid", old), ("old", old)]),
+        "",
+    );
+    engine.complete(podcast.id);
+    let count = || library.episodes_of(podcast.id).unwrap().len();
+    wait("the other episodes", || count() == 3);
+    let marks = library.podcast(podcast.id).unwrap().unwrap().synced;
+    assert_ne!(marks, Synced::Never);
+    assert!(engine.take_news().is_empty());
+
+    say(&tool, &video("later"), "");
+    let id = episode_at(rt.block_on(engine.look_up(link("later"))).unwrap());
+    engine.act(id, |engine, id| engine.set_played(id, true));
+    wait("the played one", || count() == 4);
+    let now_there = library.podcast(podcast.id).unwrap().unwrap();
+    assert_eq!((now_there.synced, now_there.archived), (marks, true));
+
+    say(&tool, &video("alone").replace("UCabc", "UCxyz"), "");
+    let id = episode_at(rt.block_on(engine.look_up(link("alone"))).unwrap());
+    let other = engine.episode(id).unwrap().unwrap().episode.podcast;
+    let listed = channel(&[("b", old), ("alone", now()), ("a", old)]);
+    say(&tool, &listed.replace("UCabc", "UCxyz"), "");
+    engine.complete(other);
+    wait("the rest of the preview", || {
+        engine.episodes_of(other).unwrap().len() == 3
+    });
+    assert_eq!(engine.episode(id).unwrap().unwrap().episode.title, "alone");
+    engine.subscribe_here(other);
+    wait("the subscription", || {
+        library.podcasts().unwrap().len() == 2
+    });
+    let other = engine.current_podcast(other);
+    wait("it out of the archive", || {
+        !library.podcast(other).unwrap().unwrap().archived
+    });
+    assert_eq!(library.episodes_of(other).unwrap().len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reads_nostr_web_addresses() {
+    use crate::feed::nostr::{Nostr, tests::Relay};
+    use ritualistic::{Kind, SecretKey};
+
+    let dir = temp_dir("nip-ad");
+    let server = Server::start();
+    let rt = Runtime::new().unwrap();
+    let (relay, url) = rt.block_on(Relay::start());
+    let key = SecretKey::generate();
+    relay.add(&key, Kind(10154), 1, &[&["title", "Show"]], "");
+    relay.add_episode(&key, 5);
+    relay.add_episode(&key, 6);
+    let author = key.pubkey().to_hex();
+    let place = |path: &str, filter: serde_json::Value| {
+        let answer = serde_json::json!({path: {"filter": filter, "relays": [url]}});
+        let place = format!("/.well-known/nostr.json?path={}", path.replace('/', "%2F"));
+        server.serve(&place, "application/json", answer.to_string());
+    };
+    server.serve("/latest", "text/html", "<html></html>");
+    place(
+        "/latest",
+        serde_json::json!({"kinds": [54], "authors": [author], "limit": 1}),
+    );
+    place(
+        "/show",
+        serde_json::json!({"kinds": [54], "authors": [author]}),
+    );
+    let net = Net {
+        nostr: Nostr::with(vec![url.clone()]),
+        ..Net::new(http_client().unwrap())
+    };
+    let engine = Engine::with(&dir, net).unwrap();
+    let look = |path: &str| rt.block_on(engine.look_up(format!("{}{path}", server.url)));
+    let episode = engine.episode(episode_at(look("/latest").unwrap()));
+    let episode = episode.unwrap().unwrap();
+    assert_eq!((&*episode.podcast, &*episode.episode.title), ("Show", "6"));
+    let podcast = podcast_at(look("/show").unwrap());
+    assert_eq!(engine.episodes_of(podcast).unwrap().len(), 2);
+    assert!(look("/other").is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

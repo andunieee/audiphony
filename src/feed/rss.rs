@@ -4,15 +4,22 @@ use anyhow::{Context, Result};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{StatusCode, header};
 
-use super::{Feed, FeedChapters, FeedEpisode, Fetched, Validators};
-use crate::store::{Audio, Chapter, NotesFormat};
+use super::{Feed, FeedChapters, FeedEpisode, Fetched};
+use crate::store::{Audio, Chapter, NotesFormat, Synced};
 
-pub async fn fetch(http: &reqwest::Client, url: &str, known: &Validators) -> Result<Fetched> {
+pub async fn fetch(http: &reqwest::Client, url: &str, known: &Synced) -> Result<Fetched> {
     let mut request = http.get(url);
-    if let Some(etag) = &known.etag {
+    let (etag, last_modified) = match known {
+        Synced::Rss {
+            etag,
+            last_modified,
+        } => (etag.as_ref(), last_modified.as_ref()),
+        _ => (None, None),
+    };
+    if let Some(etag) = etag {
         request = request.header(header::IF_NONE_MATCH, etag);
     }
-    if let Some(at) = &known.last_modified {
+    if let Some(at) = last_modified {
         request = request.header(header::IF_MODIFIED_SINCE, at);
     }
     let response = request.send().await?;
@@ -24,13 +31,13 @@ pub async fn fetch(http: &reqwest::Client, url: &str, known: &Validators) -> Res
         let value = response.headers().get(name)?;
         Some(value.to_str().ok()?.to_owned())
     };
-    let validators = Validators {
+    let synced = Synced::Rss {
         etag: read(header::ETAG),
         last_modified: read(header::LAST_MODIFIED),
     };
     let bytes = response.bytes().await?;
     let feed = tokio::task::spawn_blocking(move || parse(&bytes)).await??;
-    Ok(Fetched::Feed(feed, validators))
+    Ok(Fetched::Feed(feed, synced))
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Feed> {

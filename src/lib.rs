@@ -9,6 +9,7 @@ mod fmt;
 mod insets;
 mod library;
 mod player;
+mod previews;
 mod screens;
 #[cfg(test)]
 mod shots;

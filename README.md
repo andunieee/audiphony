@@ -14,6 +14,8 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - RSS and [nostr](https://nips.nostr.com/f4.md) podcasts, and YouTube channels and playlists
 - Folders of audio files as podcasts, played in place
 - Search by name on Apple Podcasts, fyyd and nostr, or add by address
+- Look at a podcast and play its episodes without subscribing
+- Open single episodes: YouTube videos, `nevent` codes and [nostr web addresses](https://github.com/nostr-protocol/nips/pull/2406)
 - Streaming, and downloads that resume
 - Inbox, queue that you reorder by dragging, and history
 - Favorite podcasts come first, and episodes can be favorites too if you turn that on

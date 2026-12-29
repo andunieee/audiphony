@@ -8,7 +8,7 @@ use jiff::Timestamp;
 
 use crate::{
     downloads::{Download, DownloadState, Downloads, name_of},
-    feed::{Feed, FeedChapters, FeedEpisode, Validators, youtube::Found},
+    feed::{Feed, FeedChapters, FeedEpisode, youtube::Found},
     state::{Settings, StateFile},
     store::*,
 };
@@ -223,12 +223,7 @@ impl Library {
     }
 
     /// Subscribes. The episodes a podcast comes with are not news, so they start as seen.
-    pub fn add_podcast(
-        &self,
-        source: Source,
-        feed: &Feed,
-        validators: Validators,
-    ) -> Result<PodcastId> {
+    pub fn add_podcast(&self, source: Source, feed: &Feed, synced: Synced) -> Result<PodcastId> {
         self.db.write(|tx| {
             let key = source.key();
             if tx.podcasts().by_key(key.clone())?.is_some() {
@@ -241,13 +236,54 @@ impl Library {
                 description: feed.description.clone(),
                 website: feed.website.clone(),
                 image: feed.image.clone(),
-                etag: validators.etag,
-                last_modified: validators.last_modified,
+                synced: synced,
                 ..blank_podcast(source)
             })?;
             merge_episodes(tx, podcast.id, feed, None)?;
             Ok(podcast.id)
         })
+    }
+
+    /// Keeps a podcast that was only looked at, archived, and gives the id its episode at `index` has.
+    /// What the podcast was read up to stays as it is if it is there already.
+    pub fn keep(
+        &self,
+        podcast: Podcast,
+        feed: &Feed,
+        index: Option<usize>,
+    ) -> Result<(PodcastId, Option<EpisodeId>)> {
+        self.db.write(|tx| {
+            let id = match tx.podcasts().by_key(podcast.key.clone())? {
+                Some(old) => old.id,
+                None => {
+                    let new = tx.podcasts().create(|id| Podcast {
+                        id,
+                        archived: true,
+                        ..podcast
+                    })?;
+                    new.id
+                }
+            };
+            let known = tx.episodes().by_podcast(id)?;
+            let new = Feed {
+                episodes: without_known(&feed.episodes, &known),
+                ..feed.clone()
+            };
+            merge_episodes(tx, id, &new, None)?;
+            let wanted = index.and_then(|index| feed.episodes.get(index));
+            let kept = tx.episodes().by_podcast(id)?;
+            let episode = wanted.and_then(|item| find_item(&kept, item));
+            Ok((id, episode))
+        })
+    }
+
+    /// The episode that a feed has as `item`.
+    pub fn episode_like(
+        &self,
+        podcast: PodcastId,
+        item: &FeedEpisode,
+    ) -> Result<Option<EpisodeId>> {
+        Ok(find_item(&self.db.episodes().by_podcast(podcast)?, item))
     }
 
     /// Takes in a podcast from another app, with its episodes and their notes.
@@ -315,7 +351,7 @@ impl Library {
         &self,
         id: PodcastId,
         feed: &Feed,
-        validators: Validators,
+        synced: Synced,
     ) -> Result<Vec<String>> {
         let Some((key, arrivals, merged, gone)) = self.db.write(|tx| {
             let Some(podcast) = tx.podcasts().get(id)? else {
@@ -338,8 +374,7 @@ impl Library {
                 image: feed.image.clone(),
                 checked_at: now(),
                 error: None,
-                etag: validators.etag,
-                last_modified: validators.last_modified,
+                synced: synced,
                 ..podcast
             })?;
             let merged = merge_episodes(tx, id, feed, Some((arrivals, since)))?;
@@ -818,9 +853,8 @@ fn merge_episodes(
             None => {
                 let news = is_news(item.published);
                 let new = tx.episodes().create(|id| {
-                    let mut new = from_feed(item, blank_episode(id, podcast));
+                    let mut new = as_episode(item, id, podcast);
                     new.seen = !news || arrivals != Some(Arrivals::Inbox);
-                    set_feed_chapters(&mut new, item.chapters.as_ref());
                     new
                 })?;
                 let id = new.id;
@@ -855,6 +889,25 @@ fn merge_episodes(
     Ok(Merged { added, renamed })
 }
 
+fn find_item(episodes: &[Episode], item: &FeedEpisode) -> Option<EpisodeId> {
+    let same_guid = episodes.iter().find(|e| e.guid == item.guid);
+    let same_audio =
+        |e: &&Episode| (e.audio.iter()).any(|a| item.audio.iter().any(|b| a.url == b.url));
+    let found = same_guid.or_else(|| episodes.iter().find(same_audio));
+    found.map(|e| e.id)
+}
+
+fn without_known(items: &[FeedEpisode], known: &[Episode]) -> Vec<FeedEpisode> {
+    let guids: HashSet<_> = known.iter().map(|e| e.guid.as_str()).collect();
+    let audio = known.iter().flat_map(|e| &e.audio);
+    let audio: HashSet<_> = audio.map(|a| a.url.as_str()).collect();
+    let is_new = |item: &&FeedEpisode| {
+        !guids.contains(item.guid.as_str())
+            && !item.audio.iter().any(|a| audio.contains(a.url.as_str()))
+    };
+    items.iter().filter(is_new).cloned().collect()
+}
+
 pub fn blank_podcast(source: Source) -> Podcast {
     Podcast {
         id: PodcastId(0),
@@ -876,8 +929,7 @@ pub fn blank_podcast(source: Source) -> Podcast {
         added_at: now(),
         checked_at: now(),
         error: None,
-        etag: None,
-        last_modified: None,
+        synced: Synced::Never,
     }
 }
 
@@ -902,6 +954,12 @@ pub fn blank_episode(id: EpisodeId, podcast: PodcastId) -> Episode {
         real_duration_ms: None,
         listened_at: 0,
     }
+}
+
+pub fn as_episode(item: &FeedEpisode, id: EpisodeId, podcast: PodcastId) -> Episode {
+    let mut episode = from_feed(item, blank_episode(id, podcast));
+    set_feed_chapters(&mut episode, item.chapters.as_ref());
+    episode
 }
 
 /// The episode with what the feed says of it, and what is the user's as it was.
@@ -990,7 +1048,7 @@ pub(crate) mod tests {
 
     pub(crate) fn subscribe(library: &Library, guids: &[&str]) -> (PodcastId, Vec<EpisodeId>) {
         let podcast = library
-            .add_podcast(source(), &feed(guids), Validators::default())
+            .add_podcast(source(), &feed(guids), Synced::default())
             .unwrap();
         library.change_podcast(podcast, |p| p.added_at = 0).unwrap();
         let mut episodes = library.episodes_of(podcast).unwrap();
@@ -1005,7 +1063,7 @@ pub(crate) mod tests {
         assert!(library.inbox().unwrap().is_empty());
         let update = |guids| {
             library
-                .update_podcast(podcast, &feed(guids), Validators::default())
+                .update_podcast(podcast, &feed(guids), Synced::default())
                 .unwrap()
         };
         assert_eq!(update(&["a", "b", "c", "d"]).len(), 2);
@@ -1018,7 +1076,7 @@ pub(crate) mod tests {
         assert!(library.inbox().unwrap().is_empty());
         assert!(
             library
-                .add_podcast(source(), &feed(&[]), Validators::default())
+                .add_podcast(source(), &feed(&[]), Synced::default())
                 .is_err()
         );
     }
@@ -1032,7 +1090,7 @@ pub(crate) mod tests {
         moved.episodes[0].guid = "moved".into();
         moved.episodes.push(moved.episodes[1].clone());
         let added = library
-            .update_podcast(podcast, &moved, Validators::default())
+            .update_podcast(podcast, &moved, Synced::default())
             .unwrap();
         assert!(added.is_empty());
         let episode = library.episode(ids[0]).unwrap().unwrap();
@@ -1079,7 +1137,7 @@ pub(crate) mod tests {
         let (podcast, ids) = subscribe(&library, &["a"]);
         let update = |guids: &[&str]| {
             library
-                .update_podcast(podcast, &feed(guids), Validators::default())
+                .update_podcast(podcast, &feed(guids), Synced::default())
                 .unwrap()
         };
         library.change_podcast(podcast, |p| p.added_at = 0).unwrap();
@@ -1153,7 +1211,7 @@ pub(crate) mod tests {
                 .change_podcast(podcast, |p| p.arrivals = arrivals)
                 .unwrap();
             library
-                .update_podcast(podcast, &feed(&guids_so_far), Validators::default())
+                .update_podcast(podcast, &feed(&guids_so_far), Synced::default())
                 .unwrap()
         };
         assert_eq!(arrive(&["b", "c"], Arrivals::Queue).len(), 2);
@@ -1173,7 +1231,7 @@ pub(crate) mod tests {
         outline.episodes[0].is_outline = true;
         outline.episodes[0].published = 500;
         let podcast = library
-            .add_podcast(source(), &outline, Validators::default())
+            .add_podcast(source(), &outline, Synced::default())
             .unwrap();
         let id = library.episodes_of(podcast).unwrap()[0].episode.id;
         let found = Found {
@@ -1189,7 +1247,7 @@ pub(crate) mod tests {
         outline.episodes[0].published = 400;
         outline.episodes[0].title = "New title".into();
         library
-            .update_podcast(podcast, &outline, Validators::default())
+            .update_podcast(podcast, &outline, Synced::default())
             .unwrap();
         let episode = library.episode(id).unwrap().unwrap().episode;
         assert_eq!((episode.published, &*episode.title), (512, "New title"));
@@ -1273,7 +1331,7 @@ pub(crate) mod tests {
         let mut moved = feed(&["a", "b", "c"]);
         moved.episodes[0].guid = "moved".into();
         library
-            .update_podcast(podcast, &moved, Validators::default())
+            .update_podcast(podcast, &moved, Synced::default())
             .unwrap();
         drop(library);
 
@@ -1309,14 +1367,14 @@ pub(crate) mod tests {
             episode.event_id = Some(format!("event {}", episode.guid));
         }
         let podcast = library
-            .add_podcast(source(), &with_events, Validators::default())
+            .add_podcast(source(), &with_events, Synced::default())
             .unwrap();
         let ids = library.episodes_of(podcast).unwrap();
         library.save_progress(ids[0].episode.id, 5, None).unwrap();
         let mut later = feed(&[]);
         later.deleted = ["event b", "event c"].map(String::from).into();
         library
-            .update_podcast(podcast, &later, Validators::default())
+            .update_podcast(podcast, &later, Synced::default())
             .unwrap();
         assert_eq!(guids(library.episodes_of(podcast).unwrap()), ["c", "a"]);
     }
@@ -1331,14 +1389,14 @@ pub(crate) mod tests {
             url: "https://z.com".into(),
         };
         let id = library
-            .add_podcast(source, &last, Validators::default())
+            .add_podcast(source, &last, Synced::default())
             .unwrap();
         let first = || library.podcasts().unwrap()[0].podcast.id;
         assert_ne!(first(), id);
         library.change_podcast(id, |p| p.favorite = true).unwrap();
         assert_eq!(first(), id);
         library
-            .update_podcast(id, &last, Validators::default())
+            .update_podcast(id, &last, Synced::default())
             .unwrap();
         assert_eq!(first(), id);
     }
@@ -1349,7 +1407,7 @@ pub(crate) mod tests {
         let mut feed = feed(&["a"]);
         feed.episodes[0].chapters = Some(FeedChapters::At("https://a.com/c.json".into()));
         let podcast = library
-            .add_podcast(source(), &feed, Validators::default())
+            .add_podcast(source(), &feed, Synced::default())
             .unwrap();
         let id = library.episodes_of(podcast).unwrap()[0].episode.id;
         let episode = || library.episode(id).unwrap().unwrap().episode;
@@ -1360,7 +1418,7 @@ pub(crate) mod tests {
         library.set_chapters(id, chapters.clone()).unwrap();
         let update = |feed: &Feed| {
             library
-                .update_podcast(podcast, feed, Validators::default())
+                .update_podcast(podcast, feed, Synced::default())
                 .unwrap()
         };
         update(&feed);
@@ -1378,13 +1436,13 @@ pub(crate) mod tests {
             relays: vec![],
         };
         let id = library
-            .add_podcast(source, &feed(&["a"]), Validators::default())
+            .add_podcast(source, &feed(&["a"]), Synced::default())
             .unwrap();
         let mut later = feed(&["old", "new"]);
         later.episodes[0].published = now() - 2 * DAY;
         later.episodes[1].published = now();
         let new = library
-            .update_podcast(id, &later, Validators::default())
+            .update_podcast(id, &later, Synced::default())
             .unwrap();
         assert_eq!(new, [later.episodes[1].title.clone()]);
         assert_eq!(library.inbox().unwrap().len(), 1);

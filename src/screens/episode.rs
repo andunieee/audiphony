@@ -22,23 +22,22 @@ impl Component for EpisodeScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let colors = colors();
-        let id = EpisodeId(self.id);
+        let id = engine.current_episode(EpisodeId(self.id));
         use_hook(|| {
-            let unseen = loaded(engine.library().episode(id)).is_some_and(|v| !v.episode.seen);
+            let unseen = loaded(engine.episode(id)).is_some_and(|v| !v.episode.seen);
             if unseen {
                 engine.change(|library| library.see(id));
             }
-            engine.load_chapters(id);
         });
-        let Some(view) = loaded(engine.library().episode(id)) else {
+        let Some(view) = loaded(engine.episode(id)) else {
             return rect()
                 .expanded()
                 .child(header("Episode", true, vec![]))
                 .child(empty("This episode is gone."));
         };
-        let notes = loaded(engine.library().note(id)).map(|note| match note.format {
-            NotesFormat::Html => fmt::html_to_text(&note.text),
-            NotesFormat::Markdown => fmt::markdown_to_text(&note.text),
+        let notes = loaded(engine.notes(id)).map(|(format, text)| match format {
+            NotesFormat::Html => fmt::html_to_text(&text),
+            NotesFormat::Markdown => fmt::markdown_to_text(&text),
         });
         let podcast = view.episode.podcast.0;
         let played = view.episode.played;
@@ -80,8 +79,10 @@ impl Component for EpisodeScreen {
                     lucide::star(),
                     if favorite { ACCENT } else { colors.dim },
                     move || {
-                        star.change(|library| {
-                            library.change_episode(id, |e| e.favorite = !favorite)
+                        star.act(id, move |engine, id| {
+                            engine.change(|library| {
+                                library.change_episode(id, |e| e.favorite = !favorite)
+                            })
                         })
                     },
                 ))
@@ -93,7 +94,7 @@ impl Component for EpisodeScreen {
                     "Mark as played"
                 },
                 false,
-                move || mark.set_played(id, !played),
+                move || mark.act(id, move |engine, id| engine.set_played(id, !played)),
             ));
 
         let mut content = vec![

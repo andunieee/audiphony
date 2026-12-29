@@ -17,7 +17,7 @@ impl Component for Chapters {
             let engine = engine.clone();
             move |id| engine.load_chapters(*id)
         });
-        let chapters = loaded(engine.library().episode(id))
+        let chapters = loaded(engine.episode(id))
             .map(|view| view.episode.chapters)
             .unwrap_or_default();
         let player = use_consume::<Playing>().0;
@@ -55,10 +55,13 @@ impl Component for Chapters {
                     .spacing(12.)
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| {
-                        if !current {
-                            engine.player().send(Command::Play(id));
-                        }
-                        engine.player().send(Command::SeekTo(chapter.start_ms));
+                        let start = chapter.start_ms;
+                        engine.act(id, move |engine, id| {
+                            if !current {
+                                engine.player().send(Command::Play(id));
+                            }
+                            engine.player().send(Command::SeekTo(start));
+                        });
                     })
                     .child(line(fmt::clock(chapter.start_ms), 14., colors.dim).width(Size::px(58.)))
                     .child(

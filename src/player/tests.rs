@@ -137,7 +137,7 @@ fn looks_up_pages() {
         for episode in &mut feed.episodes {
             episode.audio[0].is_page = true;
         }
-        let known = crate::feed::Validators::default();
+        let known = crate::store::Synced::default();
         library.update_podcast(podcast, &feed, known).unwrap();
     });
     let look = || s.fake.lookups.lock().unwrap().pop().unwrap();

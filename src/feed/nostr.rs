@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use ritualistic::{
-    Event, EventPointer, Filter, Kind, Network, Occurrence, Pointer, ProfilePointer, PubKey,
+    Event, EventPointer, Filter, ID, Kind, Network, Occurrence, Pointer, ProfilePointer, PubKey,
     SubscriptionOptions, Timestamp, codes, normalize_url,
 };
 use tokio::{
@@ -17,8 +17,8 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-use super::{Feed, FeedChapters, FeedEpisode, Fetched, Validators, rss, search::Found};
-use crate::store::{Audio, NotesFormat, Source};
+use super::{Feed, FeedChapters, FeedEpisode, Fetched, Single, Target, rss, search::Found};
+use crate::store::{Audio, NotesFormat, Source, Synced};
 
 const PROFILE: Kind = Kind(0);
 const DELETION: Kind = Kind(5);
@@ -42,6 +42,7 @@ const PAGE_WAIT: Duration = Duration::from_secs(15);
 /// How long the other relays get after one has something, or nothing.
 type Grace = (Duration, Duration);
 const LOOKUP: Grace = (Duration::from_millis(1500), Duration::from_secs(3));
+const ONE_EVENT: Grace = (Duration::ZERO, Duration::from_secs(3));
 const EXTRAS: Grace = (Duration::from_millis(1500), Duration::from_millis(1500));
 const FIRST_READ: Grace = (Duration::from_secs(3), Duration::from_secs(4));
 const NEXT_READ: Grace = (Duration::from_secs(10), Duration::from_secs(10));
@@ -72,6 +73,28 @@ pub fn parse(input: &str) -> Result<Option<Source>> {
     }))
 }
 
+/// Reads a `nevent` or `note`, alone or last in the address of a page.
+pub fn parse_event(input: &str) -> Result<Option<Single>> {
+    let path = input.split(['?', '#']).next().unwrap_or(input);
+    let code = match path.contains("://") {
+        true => path.trim_end_matches('/').rsplit('/').next(),
+        false => Some(path.strip_prefix("nostr:").unwrap_or(path)),
+    };
+    let is_event = |code: &&str| code.starts_with("nevent1") || code.starts_with("note1");
+    let Some(code) = code.filter(is_event) else {
+        return Ok(None);
+    };
+    let pointer = codes::to_pointer(code).context("That nostr identifier is mistyped")?;
+    let Pointer::Event(event) = pointer else {
+        return Ok(None);
+    };
+    Ok(Some(Single::Event {
+        id: event.id.to_hex(),
+        author: event.author.map(|author| author.to_hex()),
+        relays: event.relays,
+    }))
+}
+
 pub fn address(pubkey: &str, relays: &[String]) -> String {
     let Ok(pubkey) = pubkey.parse::<PubKey>() else {
         return format!("nostr:{pubkey}");
@@ -97,28 +120,80 @@ impl Nostr {
         Self { indexers }
     }
 
-    pub async fn fetch(
-        &self,
-        pubkey: &str,
-        hints: &[String],
-        known: &Validators,
-    ) -> Result<Fetched> {
+    pub async fn fetch(&self, pubkey: &str, hints: &[String], known: &Synced) -> Result<Fetched> {
         let podcast: PubKey = pubkey
             .parse()
             .context("That nostr identifier is mistyped")?;
-        let cursors = known.etag.as_deref().map(serde_json::from_str);
-        let cursors: Cursors = cursors.and_then(Result::ok).unwrap_or_default();
+        let cursors: Cursors = match known {
+            Synced::Nostr { relays } => relays.iter().cloned().collect(),
+            _ => Cursors::new(),
+        };
+        let reader = self.reader(hints);
+        connected(move |network| async move { reader(network).fetch(podcast, cursors).await })
+            .await?
+    }
+
+    /// One episode, with what there is to know of its podcast.
+    pub async fn single(&self, id: &str, author: Option<&str>, hints: &[String]) -> Result<Feed> {
+        let id: ID = id.parse().context("That nostr identifier is mistyped")?;
+        let author = author.and_then(|author| author.parse().ok());
+        let reader = self.reader(hints);
+        let feed =
+            connected(move |network| async move { reader(network).single(id, author).await });
+        let (podcast, feed) = feed.await??;
+        Ok(Feed {
+            source: Some(Source::Nostr {
+                pubkey: podcast.to_hex(),
+                relays: hints.to_vec(),
+            }),
+            ..feed
+        })
+    }
+
+    /// What a web address is of on nostr, if its site tells, as NIP-AD says.
+    pub async fn resolve(&self, http: &reqwest::Client, url: &str) -> Result<Option<Target>> {
+        let url = reqwest::Url::parse(url)?;
+        let mut place = url.join("/.well-known/nostr.json")?;
+        place.query_pairs_mut().append_pair("path", url.path());
+        let answer = http.get(place).send().await?.error_for_status()?;
+        let answer: serde_json::Value = serde_json::from_slice(&answer.bytes().await?)?;
+        let Some(place) = answer.get(url.path()) else {
+            return Ok(None);
+        };
+        let filter: Filter = serde_json::from_value(place["filter"].clone())?;
+        let hints = place["relays"].as_array().into_iter().flatten();
+        let hints: Vec<_> = hints.filter_map(|relay| relay.as_str()).collect();
+        let hints = normalized(hints);
+        let limit = filter.limit.unwrap_or(FIRST_PAGE);
+        let (reader, relays) = (self.reader(&hints), hints.clone());
+        let mut events = connected(move |network| async move {
+            let reader = reader(network);
+            let authors = filter.authors.as_deref().unwrap_or_default();
+            let relays = match relays.is_empty() {
+                true if authors.is_empty() => reader.fallback.clone(),
+                true => reader.outboxes(authors, LOOKUP).await,
+                false => relays,
+            };
+            let mut events = lookup(&reader.network, &relays, filter.clone(), LOOKUP).await;
+            events.retain(|event| filter.matches(event));
+            events
+        })
+        .await?;
+        let mut seen = HashSet::new();
+        events.retain(|event| seen.insert(event.id));
+        events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
+        events.truncate(limit);
+        target(&events, hints).map(Some)
+    }
+
+    fn reader(&self, hints: &[String]) -> impl FnOnce(Network) -> Reader + Send + use<> {
         let fallback = normalized(hints.iter().chain(&self.indexers));
         let indexers = self.indexers.clone();
-        connected(move |network| async move {
-            let reader = Reader {
-                network,
-                indexers,
-                fallback,
-            };
-            reader.fetch(podcast, cursors).await
-        })
-        .await?
+        move |network| Reader {
+            network,
+            indexers,
+            fallback,
+        }
     }
 
     /// The podcasts with all of `words` in their titles.
@@ -195,12 +270,66 @@ impl Reader {
         let author = self.author(podcast, about).await;
         let mut cursors = cursors;
         cursors.extend(read.cursors);
-        let validators = Validators {
-            etag: Some(serde_json::to_string(&cursors)?),
-            last_modified: None,
+        let synced = Synced::Nostr {
+            relays: cursors.into_iter().collect(),
         };
         let feed = feed(about, author, &read.episodes, &read.deleted);
-        Ok(Fetched::Feed(feed, validators))
+        Ok(Fetched::Feed(feed, synced))
+    }
+
+    async fn single(&self, id: ID, author: Option<PubKey>) -> Result<(PubKey, Feed)> {
+        let missing = "None of the relays has that episode";
+        let podcast = match author {
+            Some(author) => author,
+            None => {
+                self.event(id, &self.fallback)
+                    .await
+                    .context(missing)?
+                    .pubkey
+            }
+        };
+        let outbox = self.outboxes(&[podcast], LOOKUP).await;
+        let relays = normalized(outbox.iter().chain(&self.fallback));
+        let by_podcast = |kinds: &[Kind]| Filter {
+            kinds: Some(kinds.to_vec()),
+            authors: Some(vec![podcast]),
+            ..Filter::default()
+        };
+        let (event, about, deletions) = tokio::join!(
+            self.event(id, &relays),
+            lookup(
+                &self.network,
+                &relays,
+                by_podcast(&[PODCAST, PROFILE]),
+                LOOKUP
+            ),
+            lookup(&self.network, &relays, by_podcast(&[DELETION]), EXTRAS),
+        );
+        let event = event.filter(|event| event.pubkey == podcast);
+        let event = event.context(missing)?;
+        if event.kind != EPISODE {
+            bail!("That is something else on nostr, not a podcast episode");
+        }
+        if deleted_by(podcast, &deletions).contains(&id.to_hex()) {
+            bail!("That episode was taken back by its podcast");
+        }
+        let about = about.into_iter().max_by_key(relevance);
+        let about = about.context("That episode is of no known podcast")?;
+        let author = self.author(podcast, &about).await;
+        let feed = feed(&about, author, &[event], &HashSet::new());
+        if feed.episodes.is_empty() {
+            bail!("That episode has no audio");
+        }
+        Ok((podcast, feed))
+    }
+
+    async fn event(&self, id: ID, relays: &[String]) -> Option<Event> {
+        let filter = Filter {
+            ids: Some(vec![id]),
+            ..Filter::default()
+        };
+        let found = lookup(&self.network, relays, filter, ONE_EVENT).await;
+        found.into_iter().find(|event| event.id == id)
     }
 
     /// The relays these keys write to, or the fallback.
@@ -249,10 +378,7 @@ impl Reader {
         let mut read = Read {
             answered: !episodes.is_empty(),
             about: about.into_iter().max_by_key(relevance),
-            deleted: (deletions.iter())
-                .filter(|event| event.pubkey == podcast)
-                .flat_map(|event| event.tags.find_all("e").map(|tag| tag[1].clone()))
-                .collect(),
+            deleted: deleted_by(podcast, &deletions),
             ..Read::default()
         };
         for (relay, events) in episodes {
@@ -325,6 +451,40 @@ impl Read {
         self.deleted.extend(other.deleted);
         self.cursors.extend(other.cursors);
         self.answered |= other.answered;
+    }
+}
+
+/// The hex ids of what a podcast took back.
+fn deleted_by(podcast: PubKey, deletions: &[Event]) -> HashSet<String> {
+    (deletions.iter())
+        .filter(|event| event.pubkey == podcast)
+        .flat_map(|event| event.tags.find_all("e").map(|tag| tag[1].clone()))
+        .collect()
+}
+
+/// The podcast or episode that `events` are of.
+fn target(events: &[Event], relays: Vec<String>) -> Result<Target> {
+    let of_kind = |kind: Kind| events.iter().filter(move |event| event.kind == kind);
+    let podcast = |event: &Event| {
+        Target::Podcast(Source::Nostr {
+            pubkey: event.pubkey.to_hex(),
+            relays: relays.clone(),
+        })
+    };
+    if let Some(about) = of_kind(PODCAST).next() {
+        return Ok(podcast(about));
+    }
+    let episodes: Vec<_> = of_kind(EPISODE).collect();
+    match episodes[..] {
+        [] => (of_kind(PROFILE).next().map(podcast))
+            .context("That address is of something else on nostr, not a podcast"),
+        [one] => Ok(Target::Episode(Single::Event {
+            id: one.id.to_hex(),
+            author: Some(one.pubkey.to_hex()),
+            relays,
+        })),
+        [first, ..] if episodes.iter().all(|e| e.pubkey == first.pubkey) => Ok(podcast(first)),
+        _ => bail!("That address lists episodes of several podcasts"),
     }
 }
 
@@ -577,4 +737,4 @@ fn web_page(event: &Event) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

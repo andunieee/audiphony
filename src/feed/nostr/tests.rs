@@ -12,7 +12,7 @@ use super::*;
 const PUBKEY: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
 #[derive(Clone, Default)]
-struct Relay {
+pub struct Relay {
     events: Arc<Mutex<Vec<Event>>>,
     asked: Arc<Mutex<Vec<Filter>>>,
 }
@@ -29,7 +29,7 @@ impl CustomRelay for Relay {
 }
 
 impl Relay {
-    async fn start() -> (Self, String) {
+    pub async fn start() -> (Self, String) {
         let relay = Self::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/", listener.local_addr().unwrap());
@@ -41,7 +41,14 @@ impl Relay {
         (relay, url)
     }
 
-    fn add(&self, key: &SecretKey, kind: Kind, at: u32, tags: &[&[&str]], content: &str) -> Event {
+    pub fn add(
+        &self,
+        key: &SecretKey,
+        kind: Kind,
+        at: u32,
+        tags: &[&[&str]],
+        content: &str,
+    ) -> Event {
         let tags = tags
             .iter()
             .map(|tag| tag.iter().map(|s| s.to_string()).collect());
@@ -56,16 +63,16 @@ impl Relay {
         event
     }
 
-    fn add_episode(&self, key: &SecretKey, at: u32) -> Event {
+    pub fn add_episode(&self, key: &SecretKey, at: u32) -> Event {
         let audio = format!("https://a.com/{at}.mp3");
         let tags: [&[&str]; 2] = [&["title", &at.to_string()], &["audio", &audio]];
         self.add(key, EPISODE, at, &tags, "")
     }
 }
 
-async fn fetch(nostr: &Nostr, key: &SecretKey, known: &Validators) -> Result<(Feed, Validators)> {
+async fn fetch(nostr: &Nostr, key: &SecretKey, known: &Synced) -> Result<(Feed, Synced)> {
     match nostr.fetch(&key.pubkey().to_hex(), &[], known).await? {
-        Fetched::Feed(feed, validators) => Ok((feed, validators)),
+        Fetched::Feed(feed, synced) => Ok((feed, synced)),
         Fetched::NotModified => bail!("nothing"),
     }
 }
@@ -86,7 +93,7 @@ async fn reads_the_outbox_relays() {
         SecretKey::generate(),
     );
     let hex = key.pubkey().to_hex();
-    assert!(fetch(&nostr, &key, &Validators::default()).await.is_err());
+    assert!(fetch(&nostr, &key, &Synced::default()).await.is_err());
 
     let relays: [&[&str]; 3] = [
         &["r", &outbox_url, "write"],
@@ -113,13 +120,14 @@ async fn reads_the_outbox_relays() {
     let mistake = outbox.add_episode(&key, 11);
     outbox.add(&key, DELETION, 12, &[&["e", &mistake.id.to_hex()]], "");
 
-    let (feed, known) = fetch(&nostr, &key, &Validators::default()).await.unwrap();
+    let (feed, known) = fetch(&nostr, &key, &Synced::default()).await.unwrap();
     assert_eq!(feed.title, "Show");
     assert_eq!(feed.author.as_deref(), Some("Ana"));
     assert_eq!(crate::fmt::html_to_text(&feed.description), "a <b>\nc");
     assert_eq!(feed.image.as_deref(), Some("https://a.com/a.png"));
     assert_eq!(titles(&feed), ["10"]);
-    assert_eq!(known.etag, Some(format!(r#"{{"{outbox_url}":11}}"#)));
+    let relays = vec![(outbox_url.clone(), 11)];
+    assert_eq!(known, Synced::Nostr { relays });
 
     for at in 20..60 {
         outbox.add_episode(&key, at);
@@ -145,13 +153,13 @@ async fn reads_podcasts_without_a_relay_list() {
         &[],
         r#"{"name":"me","display_name":"Me"}"#,
     );
-    let none = fetch(&nostr, &key, &Validators::default()).await;
+    let none = fetch(&nostr, &key, &Synced::default()).await;
     assert!(none.unwrap_err().to_string().contains("no podcast"));
 
     for at in 1..=250 {
         indexer.add_episode(&key, at);
     }
-    let (feed, _) = fetch(&nostr, &key, &Validators::default()).await.unwrap();
+    let (feed, _) = fetch(&nostr, &key, &Synced::default()).await.unwrap();
     assert_eq!(feed.title, "Me");
     assert_eq!(feed.episodes.len(), 250);
     assert_eq!(feed.episodes[0].title, "250");
@@ -167,7 +175,7 @@ async fn reads_podcasts_without_a_relay_list() {
 #[tokio::test]
 async fn fails_when_no_relay_answers() {
     let nostr = Nostr::with(vec!["ws://127.0.0.1:1".into()]);
-    let result = fetch(&nostr, &SecretKey::generate(), &Validators::default()).await;
+    let result = fetch(&nostr, &SecretKey::generate(), &Synced::default()).await;
     assert!(result.unwrap_err().to_string().contains("answered"));
 }
 
@@ -244,4 +252,81 @@ fn parses_identifiers() {
     assert!(parse(&naddr(Kind(30023))).is_err());
     assert!(parse(&npub.replace("80c", "81c")).is_err());
     assert_eq!(parse("https://a.com").unwrap(), None);
+}
+
+#[tokio::test]
+async fn reads_one_episode() {
+    let (indexer, indexer_url) = Relay::start().await;
+    let (outbox, outbox_url) = Relay::start().await;
+    let nostr = Nostr::with(vec![indexer_url]);
+    let key = SecretKey::generate();
+    let hex = key.pubkey().to_hex();
+    indexer.add(&key, RELAY_LIST, 1, &[&["r", &outbox_url]], "");
+    let about = outbox.add(&key, PODCAST, 1, &[&["title", "Show"]], "");
+    let one = outbox.add_episode(&key, 10);
+    outbox.add_episode(&key, 11);
+    let taken_back = outbox.add_episode(&key, 12);
+    let gone = taken_back.id.to_hex();
+    outbox.add(&key, DELETION, 13, &[&["e", &gone]], "");
+
+    let single = async |event: &Event, author: Option<&str>, relays: &[String]| {
+        nostr.single(&event.id.to_hex(), author, relays).await
+    };
+    let feed = single(&one, Some(&hex), &[]).await.unwrap();
+    assert_eq!((feed.title.as_str(), titles(&feed)), ("Show", vec!["10"]));
+    let source = feed.source.unwrap();
+    assert_eq!(source.key(), format!("nostr:{hex}"));
+    let relays = [outbox_url];
+    assert!(single(&one, None, &relays).await.is_ok());
+    assert!(single(&one, None, &[]).await.is_err());
+    let error = single(&taken_back, None, &relays).await.unwrap_err();
+    assert!(error.to_string().contains("taken back"), "{error}");
+    let error = single(&about, None, &relays).await.unwrap_err();
+    assert!(
+        error.to_string().contains("not a podcast episode"),
+        "{error}"
+    );
+}
+
+#[test]
+fn parses_events() {
+    let event = Relay::default().add_episode(&SecretKey::generate(), 1);
+    let page = web_page(&event);
+    let code = page.rsplit('/').next().unwrap();
+    let expected = Some(Single::Event {
+        id: event.id.to_hex(),
+        author: Some(event.pubkey.to_hex()),
+        relays: vec![],
+    });
+    for input in [
+        code,
+        &format!("nostr:{code}"),
+        &page,
+        &format!("https://a.com/e/{code}?x=1"),
+    ] {
+        assert_eq!(parse_event(input).unwrap(), expected, "{input}");
+    }
+    assert!(parse_event(&code[..code.len() - 3]).is_err());
+    for input in ["https://a.com/feed", "npub1", "nevent"] {
+        assert_eq!(parse_event(input).unwrap(), None, "{input}");
+    }
+}
+
+#[test]
+fn tells_what_events_are_of() {
+    let relay = Relay::default();
+    let (key, other) = (SecretKey::generate(), SecretKey::generate());
+    let (one, two) = (relay.add_episode(&key, 1), relay.add_episode(&key, 2));
+    let foreign = relay.add_episode(&other, 3);
+    let note = relay.add(&key, Kind(1), 4, &[], "hi");
+    let read = |events: &[&Event]| {
+        let events: Vec<_> = events.iter().map(|event| (*event).clone()).collect();
+        target(&events, vec![])
+    };
+    let is_single = |target| matches!(target, Ok(Target::Episode(_)));
+    let is_podcast = |target| matches!(target, Ok(Target::Podcast(_)));
+    assert!(is_single(read(&[&one])));
+    assert!(is_podcast(read(&[&one, &two])));
+    assert!(read(&[&one, &foreign]).is_err());
+    assert!(read(&[&note]).is_err() && read(&[]).is_err());
 }

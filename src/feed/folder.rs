@@ -13,8 +13,8 @@ use lofty::{
     tag::{Accessor, ItemKey},
 };
 
-use super::{Feed, FeedEpisode, Fetched, Validators};
-use crate::store::{Audio, NotesFormat, Source};
+use super::{Feed, FeedEpisode, Fetched};
+use crate::store::{Audio, NotesFormat, Source, Synced};
 
 const AUDIO: [&str; 13] = [
     "mp3", "m4a", "m4b", "mp4", "ogg", "oga", "opus", "aac", "flac", "wav", "webm", "aif", "aiff",
@@ -47,24 +47,26 @@ impl Entry {
     }
 }
 
-pub async fn fetch(place: &str, known: &Validators) -> Result<Fetched> {
-    let (place, known) = (place.to_owned(), known.etag.clone());
-    tokio::task::spawn_blocking(move || read(&place, known.as_deref())).await?
+pub async fn fetch(place: &str, known: &Synced) -> Result<Fetched> {
+    let (place, known) = (place.to_owned(), known.clone());
+    tokio::task::spawn_blocking(move || read(&place, &known)).await?
 }
 
-fn read(place: &str, known: Option<&str>) -> Result<Fetched> {
+fn read(place: &str, known: &Synced) -> Result<Fetched> {
     let (title, mut files) = platform::list(place)?;
     files.sort_by(|a, b| a.name.cmp(&b.name));
     let mut hasher = DefaultHasher::new();
     for file in &files {
         (&file.name, file.modified, file.size).hash(&mut hasher);
     }
-    let etag = format!("{:016x}", hasher.finish());
+    let synced = Synced::Folder {
+        fingerprint: format!("{:016x}", hasher.finish()),
+    };
     // A drive that is not there can look like an empty folder.
     if !files.iter().any(Entry::is_audio) {
         bail!("There are no audio files in that folder");
     }
-    if known == Some(etag.as_str()) {
+    if *known == synced {
         return Ok(Fetched::NotModified);
     }
     let mut image = (files.iter())
@@ -122,11 +124,7 @@ fn read(place: &str, known: Option<&str>) -> Result<Fetched> {
         source: None,
         deleted: HashSet::new(),
     };
-    let validators = Validators {
-        etag: Some(etag),
-        last_modified: None,
-    };
-    Ok(Fetched::Feed(feed, validators))
+    Ok(Fetched::Feed(feed, synced))
 }
 
 fn tags(place: &str, extension: &str) -> Result<TaggedFile> {

@@ -3,15 +3,19 @@
 use std::{collections::HashSet, io::ErrorKind, process::Stdio, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use reqwest::Url;
 use serde_json::Value;
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 
-use super::{Feed, FeedEpisode, Fetched, Validators, chapters_in};
-use crate::store::{Audio, Chapter, NotesFormat, Source};
+use super::{Feed, FeedChapters, FeedEpisode, Fetched, chapters_in};
+use crate::store::{Audio, Chapter, NotesFormat, Source, Synced};
 
 const SITE: &str = "https://www.youtube.com/";
 const FIRST_VIDEOS: usize = 200;
 const NEXT_VIDEOS: usize = 30;
+const MOST_VIDEOS: usize = 1000;
+/// How many of the newest videos to remember: some may be deleted.
+const MARKS: usize = 10;
 const PLAYLIST_VIDEOS: usize = 1000;
 const LISTS_AT_ONCE: usize = 2;
 const WAIT: Duration = Duration::from_secs(120);
@@ -28,33 +32,13 @@ pub fn parse(input: &str) -> Result<Option<Source>> {
         }
         return parse(&format!("{SITE}@{handle}"));
     }
-    let full = match input.contains("://") {
-        true => input.to_owned(),
-        false => format!("https://{input}"),
-    };
-    let Ok(url) = reqwest::Url::parse(&full) else {
+    let Some(url) = on_site(input) else {
         return Ok(None);
     };
-    let host = url.host_str().unwrap_or_default();
-    let host = ["www.", "m.", "music."]
-        .iter()
-        .find_map(|sub| host.strip_prefix(sub))
-        .unwrap_or(host);
-    if !matches!(host, "youtube.com" | "youtu.be") {
-        return Ok(None);
-    }
-    let asked = |key: &str| {
-        let mut pairs = url.query_pairs();
-        pairs.find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
-    };
-    let is_id = |id: &String| id.len() > 2 && id.chars().all(is_id_char);
-    // Mixes and the private lists of whoever is logged in are nobody's podcast.
-    let playlist = (asked("list").or_else(|| asked("playlist_id")))
-        .filter(|list| is_id(list) && !["RD", "WL", "LL"].iter().any(|own| list.starts_with(own)));
-    if let Some(list) = playlist {
+    if let Some(list) = playlist(&url) {
         return Ok(Some(source(format!("playlist?list={list}"))));
     }
-    if let Some(channel) = asked("channel_id").filter(is_id) {
+    if let Some(channel) = asked(&url, "channel_id").filter(|id| is_id(id)) {
         return Ok(Some(source(format!("channel/{channel}"))));
     }
     let mut parts = url.path().split('/').filter(|part| !part.is_empty());
@@ -66,6 +50,49 @@ pub fn parse(input: &str) -> Result<Option<Source>> {
         _ => bail!("Paste the address of a YouTube channel or playlist, not of one video"),
     };
     Ok(Some(source(path)))
+}
+
+/// Reads the address of one video, unless it is of a playlist too.
+pub fn parse_video(input: &str) -> Option<String> {
+    let url = on_site(input).filter(|url| playlist(url).is_none())?;
+    let mut parts = url.path().split('/').filter(|part| !part.is_empty());
+    let id = match (parts.next()?, parts.next()) {
+        ("watch", None) => asked(&url, "v")?,
+        ("shorts" | "live" | "embed" | "v", Some(id)) => id.to_owned(),
+        (id, None) if url.host_str() == Some("youtu.be") => id.to_owned(),
+        _ => return None,
+    };
+    is_id(&id).then_some(id)
+}
+
+fn on_site(input: &str) -> Option<Url> {
+    let full = match input.contains("://") {
+        true => input.to_owned(),
+        false => format!("https://{input}"),
+    };
+    let url = Url::parse(&full).ok()?;
+    let host = url.host_str()?;
+    let host = ["www.", "m.", "music."]
+        .iter()
+        .find_map(|sub| host.strip_prefix(sub))
+        .unwrap_or(host);
+    matches!(host, "youtube.com" | "youtu.be").then_some(url)
+}
+
+fn asked(url: &Url, key: &str) -> Option<String> {
+    let mut pairs = url.query_pairs();
+    pairs.find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
+}
+
+/// Mixes and the private lists of whoever is logged in are nobody's podcast.
+fn playlist(url: &Url) -> Option<String> {
+    let list = asked(url, "list").or_else(|| asked(url, "playlist_id"))?;
+    let is_own = ["RD", "WL", "LL"].iter().any(|own| list.starts_with(own));
+    (is_id(&list) && !is_own).then_some(list)
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() > 2 && id.chars().all(is_id_char)
 }
 
 fn source(path: String) -> Source {
@@ -109,15 +136,35 @@ impl YouTube {
         Self { program, slots }
     }
 
-    pub async fn fetch(&self, path: &str, known: &Validators) -> Result<Fetched> {
+    pub async fn fetch(&self, path: &str, known: &Synced) -> Result<Fetched> {
         let address = address(path);
-        let (pages, count) = if path.starts_with("playlist") {
-            (vec![address], PLAYLIST_VIDEOS)
+        let known = match known {
+            Synced::YouTube { newest } => &newest[..],
+            _ => &[],
+        };
+        let (pages, counts) = if path.starts_with("playlist") {
+            (vec![address], &[PLAYLIST_VIDEOS][..])
         } else {
             let tabs = ["videos", "streams"].map(|tab| format!("{address}/{tab}"));
-            let count = known.etag.as_ref().map_or(FIRST_VIDEOS, |_| NEXT_VIDEOS);
-            (tabs.to_vec(), count)
+            let counts = match known.is_empty() {
+                true => &[FIRST_VIDEOS][..],
+                false => &[NEXT_VIDEOS, FIRST_VIDEOS, MOST_VIDEOS],
+            };
+            (tabs.to_vec(), counts)
         };
+        let _slot = self.slots.acquire().await;
+        let mut lists = vec![];
+        for count in counts {
+            lists = self.list(&pages, *count).await?;
+            if lists.iter().all(|list| reaches(list, known, *count)) {
+                break;
+            }
+        }
+        let newest = lists.iter().flat_map(marks).collect();
+        Ok(Fetched::Feed(feed(&lists)?, Synced::YouTube { newest }))
+    }
+
+    async fn list(&self, pages: &[String], count: usize) -> Result<Vec<Value>> {
         let count = format!("--playlist-end={count}");
         let mut args = vec![
             "--flat-playlist",
@@ -126,24 +173,45 @@ impl YouTube {
             "--",
         ];
         args.extend(pages.iter().map(String::as_str));
-        let _slot = self.slots.acquire().await;
-        let feed = feed(&self.run(&args).await?)?;
-        let validators = Validators {
-            etag: Some("listed".into()),
-            last_modified: None,
-        };
-        Ok(Fetched::Feed(feed, validators))
+        self.run(&args).await
+    }
+
+    /// The channel of a video, with only that one.
+    pub async fn single(&self, id: &str) -> Result<Feed> {
+        let video = self.video(&format!("{SITE}watch?v={id}")).await?;
+        let episode = episode(&video).context("That video is private, or not over yet")?;
+        let channel = text(&video["channel_id"]).context("That video has no channel")?;
+        let chapters = chapters_in(&video["chapters"], "start_time");
+        let path = format!("channel/{channel}");
+        Ok(Feed {
+            title: text(&video["channel"]).unwrap_or(channel),
+            author: None,
+            description: String::new(),
+            website: Some(address(&path)),
+            image: None,
+            episodes: vec![FeedEpisode {
+                chapters: (!chapters.is_empty()).then_some(FeedChapters::Here(chapters)),
+                is_outline: false,
+                ..episode
+            }],
+            source: Some(source(path)),
+            deleted: HashSet::new(),
+        })
     }
 
     /// Finds the audio of a video.
     pub async fn look_up(&self, page: &str) -> Result<Found> {
+        found(&self.video(page).await?)
+    }
+
+    async fn video(&self, page: &str) -> Result<Value> {
         let args = ["--no-playlist", "--format", FORMAT, "--", page];
         let (mut answers, said) = self.ask(&[&[QUICK][..], &args].concat()).await?;
         if answers.is_empty() && !is_refusal(&said) {
             answers = self.run(&args).await?;
         }
-        match answers.first() {
-            Some(video) => found(video),
+        match answers.into_iter().next() {
+            Some(video) => Ok(video),
             None => bail!(complaint(&said)),
         }
     }
@@ -235,6 +303,27 @@ fn plain(value: &Value) -> String {
     html_escape::encode_text(value.as_str().unwrap_or_default().trim()).into_owned()
 }
 
+/// Whether a list goes back to a video that was there before, or has them all.
+fn reaches(list: &Value, known: &[String], count: usize) -> bool {
+    let entries = list["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut ids = entries.iter().filter_map(|video| video["id"].as_str());
+    entries.len() < count || ids.any(|id| known.iter().any(|known| known == id))
+}
+
+/// The newest videos. Those yet to come can stay first for long.
+fn marks(list: &Value) -> Vec<String> {
+    let entries = list["entries"].as_array().into_iter().flatten();
+    (entries.filter(|video| is_over(video)))
+        .filter_map(|video| text(&video["id"]))
+        .take(MARKS)
+        .collect()
+}
+
+fn is_over(video: &Value) -> bool {
+    let status = video["live_status"].as_str();
+    !matches!(status, Some("is_live" | "is_upcoming"))
+}
+
 fn feed(lists: &[Value]) -> Result<Feed> {
     let list = &lists[0];
     let channel = text(&list["channel"]);
@@ -282,12 +371,8 @@ fn episode(video: &Value) -> Option<FeedEpisode> {
         video["availability"].as_str(),
         None | Some("public" | "unlisted")
     );
-    let is_over = !matches!(
-        video["live_status"].as_str(),
-        Some("is_live" | "is_upcoming")
-    );
     let is_gone = ["[Private video]", "[Deleted video]"].contains(&title.as_str());
-    if !is_open || !is_over || is_gone {
+    if !is_open || !is_over(video) || is_gone {
         return None;
     }
     let page = format!("{SITE}watch?v={id}");

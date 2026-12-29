@@ -260,6 +260,11 @@ fn podcast(feed: &Row, title: String) -> Result<Podcast> {
         // What came out since AntennaPod last looked is news.
         added_at: if checked_at > 0 { checked_at } else { now() },
         checked_at,
+        // It had read all of the feed.
+        synced: Synced::Rss {
+            etag: None,
+            last_modified: None,
+        },
         ..blank_podcast(source)
     })
 }

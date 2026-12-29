@@ -57,7 +57,7 @@ async fn lists_channels() {
         &channel(&[("b", 20), ("a", 10), ("b", 20)]),
         no_streams,
     );
-    let first = youtube.fetch("@show", &Validators::default()).await;
+    let first = youtube.fetch("@show", &Synced::default()).await;
     let Fetched::Feed(feed, known) = first.unwrap() else {
         panic!("no feed")
     };
@@ -166,4 +166,66 @@ fn parses_addresses() {
     for input in ["https://a.com/@show", "npub1", "a.com"] {
         assert_eq!(parse(input).unwrap(), None, "{input}");
     }
+}
+
+#[tokio::test]
+async fn goes_back_to_what_it_knows() {
+    let dir = temp_dir("gap");
+    let youtube = fake(&dir);
+    let videos = |from: u64, to: u64| {
+        let ids: Vec<_> = (from..to).rev().map(|i| (format!("v{i}"), i)).collect();
+        let ids: Vec<_> = ids.iter().map(|(id, at)| (id.as_str(), *at)).collect();
+        channel(&ids)
+    };
+    let counts = || {
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        std::fs::remove_file(dir.join("asked")).unwrap();
+        let counts = asked.lines().map(|line| {
+            let (_, count) = line.split_once("--playlist-end=").unwrap();
+            count.split(' ').next().unwrap().parse().unwrap()
+        });
+        counts.collect::<Vec<usize>>()
+    };
+    let read = async |known: &Synced| {
+        let read = youtube.fetch("channel/UCabc", known).await.unwrap();
+        let Fetched::Feed(_, marks) = read else {
+            panic!("no feed")
+        };
+        marks
+    };
+    say(&dir, &videos(0, 40), "");
+    let known = read(&Synced::default()).await;
+    assert_eq!(counts(), [200]);
+    say(&dir, &videos(5, 45), "");
+    read(&known).await;
+    assert_eq!(counts(), [30]);
+    say(&dir, &videos(100, 140), "");
+    let known = read(&known).await;
+    assert_eq!(counts(), [30, 200]);
+    read(&known).await;
+    assert_eq!(counts(), [30]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn reads_one_video() {
+    let dir = temp_dir("single");
+    let youtube = fake(&dir);
+    let mut video = serde_json::json!({"id": "abc", "title": "One", "channel": "Show", "channel_id": "UCabc",
+        "timestamp": 7, "duration": 19, "live_status": "not_live", "availability": "public",
+        "description": "a <b>", "chapters": [{"start_time": 1, "title": "Intro"}]});
+    say(&dir, &video.to_string(), "");
+    let feed = youtube.single("abc").await.unwrap();
+    assert_eq!(feed.title, "Show");
+    assert_eq!(feed.source, Some(source("channel/UCabc".into())));
+    let [one] = &feed.episodes[..] else {
+        panic!("{:?}", feed.episodes)
+    };
+    assert_eq!((one.guid.as_str(), one.published), ("abc", 7));
+    assert_eq!(one.notes, "a &lt;b&gt;");
+    assert!(matches!(&one.chapters, Some(FeedChapters::Here(c)) if c.len() == 1));
+    video["live_status"] = "is_upcoming".into();
+    say(&dir, &video.to_string(), "");
+    assert!(youtube.single("abc").await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }

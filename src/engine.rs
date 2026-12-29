@@ -22,11 +22,12 @@ use crate::{
     USER_AGENT, antennapod,
     downloads::tag_of,
     feed::{
-        Fetched, Net, Validators, folder, opml, parse_chapters,
+        Feed, Fetched, Net, Single, Target, folder, opml, parse_chapters,
         search::{self, Found},
     },
-    library::{Library, now},
+    library::{EpisodeView, Library, now},
     player::{Command, Player, Surroundings},
+    previews::{self, Preview, Previews, is_preview},
     store::*,
 };
 
@@ -49,6 +50,13 @@ pub struct Notice {
     pub is_error: bool,
 }
 
+/// What an address led to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Podcast(PodcastId),
+    Episode(EpisodeId),
+}
+
 /// Bytes had so far, and expected.
 pub type Progress = HashMap<EpisodeId, (u64, Option<u64>)>;
 
@@ -63,6 +71,8 @@ struct Inner {
     covers: PathBuf,
     /// Covers of search results, dropped at the next start.
     previews: PathBuf,
+    looked_at: Previews,
+    last_search: Mutex<Option<(String, Vec<Found>)>>,
     player: Player,
     changes: watch::Sender<u64>,
     progress: watch::Sender<Progress>,
@@ -132,6 +142,8 @@ impl Engine {
             net,
             covers,
             previews,
+            looked_at: Previews::default(),
+            last_search: Mutex::default(),
             player,
             changes,
             progress: watch::Sender::default(),
@@ -259,17 +271,273 @@ impl Engine {
         if let Some(known) = self.known(&source).await? {
             return Ok(known);
         }
-        let fetched = source.fetch(&self.0.net, &Validators::default()).await?;
-        let Fetched::Feed(feed, validators) = fetched else {
-            bail!("The server sent no feed");
-        };
-        let source = feed.source.clone().unwrap_or(source);
+        let (source, feed, synced) = self.fetch_whole(&source).await?;
         if let Some(known) = self.known(&source).await? {
             return Ok(known);
         }
-        let id = self.library().add_podcast(source, &feed, validators)?;
+        let id = self.library().add_podcast(source, &feed, synced)?;
         self.changed();
         Ok((id, true))
+    }
+
+    async fn fetch_whole(&self, source: &Source) -> Result<(Source, Feed, Synced)> {
+        let fetched = source.fetch(&self.0.net, &Synced::default()).await?;
+        let Fetched::Feed(feed, synced) = fetched else {
+            bail!("The server sent no feed");
+        };
+        let source = feed.source.clone().unwrap_or_else(|| source.clone());
+        Ok((source, feed, synced))
+    }
+
+    /// Finds the podcast or episode at an address, without keeping it.
+    pub async fn look_up(&self, input: String) -> Result<Place> {
+        let engine = self.clone();
+        let task = self.0.rt.spawn(async move {
+            match Target::parse(&input)? {
+                Target::Episode(single) => engine.look_up_episode(single).await,
+                Target::Podcast(source) => {
+                    let error = match engine.look_up_podcast(&source).await {
+                        Ok(id) => return Ok(Place::Podcast(id)),
+                        Err(e) => e,
+                    };
+                    let Source::Rss { url } = &source else {
+                        return Err(error);
+                    };
+                    let net = &engine.0.net;
+                    match net.nostr.resolve(&net.http, url).await {
+                        Ok(Some(Target::Episode(single))) => engine.look_up_episode(single).await,
+                        Ok(Some(Target::Podcast(source))) => {
+                            Ok(Place::Podcast(engine.look_up_podcast(&source).await?))
+                        }
+                        Ok(None) => Err(error),
+                        Err(e) => {
+                            log::info!("{url} is not on nostr: {e:#}");
+                            Err(error)
+                        }
+                    }
+                }
+            }
+        });
+        task.await?
+    }
+
+    async fn look_up_podcast(&self, source: &Source) -> Result<PodcastId> {
+        let asked = source.key();
+        if let Some(id) = self.kept(&asked)? {
+            return Ok(id);
+        }
+        if let Some(id) = self.0.looked_at.recent(&asked) {
+            return Ok(id);
+        }
+        let (source, feed, synced) = self.fetch_whole(source).await?;
+        if let Some(id) = self.kept(&source.key())? {
+            return Ok(id);
+        }
+        self.preview_covers(&feed);
+        let looked_at = &self.0.looked_at;
+        Ok(looked_at.add(asked, source, feed, synced))
+    }
+
+    async fn look_up_episode(&self, single: Single) -> Result<Place> {
+        let mut feed = single.fetch(&self.0.net).await?;
+        let Some(source) = feed.source.clone() else {
+            bail!("That episode is of no known podcast");
+        };
+        let key = source.key();
+        if let Some(podcast) = self.library().podcast_with_key(&key)? {
+            if let Some(id) = self.library().episode_like(podcast.id, &feed.episodes[0])? {
+                return Ok(Place::Episode(id));
+            }
+            feed.title = podcast.title;
+            feed.image = podcast.image;
+        }
+        self.preview_covers(&feed);
+        let id = (self.0.looked_at).add(key, source, feed, Synced::Never);
+        Ok(Place::Episode(previews::episode_id(id, 0)))
+    }
+
+    /// The podcast with that key, brought up to date if nothing else does.
+    fn kept(&self, key: &str) -> Result<Option<PodcastId>> {
+        let Some(podcast) = self.library().podcast_with_key(key)? else {
+            return Ok(None);
+        };
+        let id = podcast.id;
+        if podcast.archived && !podcast.is_partial() {
+            let engine = self.clone();
+            tokio::spawn(async move { engine.check_again(id).await });
+        }
+        Ok(Some(id))
+    }
+
+    #[cfg(test)]
+    pub fn show(&self, source: Source, feed: Feed) -> PodcastId {
+        let synced = Synced::Rss {
+            etag: None,
+            last_modified: None,
+        };
+        self.0.looked_at.add(source.key(), source, feed, synced)
+    }
+
+    fn preview_covers(&self, feed: &Feed) {
+        let images: Vec<_> = feed.image.iter().cloned().collect();
+        let engine = self.clone();
+        tokio::spawn(async move { engine.fetch_previews(images).await });
+    }
+
+    /// The id a podcast that was looked at has in the library, once it is there.
+    pub fn current_podcast(&self, id: PodcastId) -> PodcastId {
+        let kept = || {
+            let preview = self.preview(id)?;
+            let kept = self.library().podcast_with_key(&preview.podcast.key);
+            Some(kept.ok()??.id)
+        };
+        kept().unwrap_or(id)
+    }
+
+    /// The same for an episode.
+    pub fn current_episode(&self, id: EpisodeId) -> EpisodeId {
+        let kept = || {
+            let preview = self.preview_of(id)?;
+            let podcast = self.library().podcast_with_key(&preview.podcast.key);
+            let item = preview.feed.episodes.get(previews::index_of(id))?;
+            (self.library().episode_like(podcast.ok()??.id, item)).ok()?
+        };
+        kept().unwrap_or(id)
+    }
+
+    fn preview(&self, id: PodcastId) -> Option<Arc<Preview>> {
+        is_preview(id.0).then(|| self.0.looked_at.get(id))?
+    }
+
+    fn preview_of(&self, id: EpisodeId) -> Option<Arc<Preview>> {
+        is_preview(id.0).then(|| self.0.looked_at.get(previews::podcast_of(id)))?
+    }
+
+    pub fn podcast(&self, id: PodcastId) -> Result<Option<Podcast>> {
+        match self.preview(id) {
+            Some(preview) => Ok(Some(preview.podcast.clone())),
+            None => self.library().podcast(id),
+        }
+    }
+
+    pub fn episodes_of(&self, id: PodcastId) -> Result<Vec<EpisodeView>> {
+        match self.preview(id) {
+            Some(preview) => Ok(preview.episodes()),
+            None => self.library().episodes_of(id),
+        }
+    }
+
+    pub fn episode(&self, id: EpisodeId) -> Result<Option<EpisodeView>> {
+        match self.preview_of(id) {
+            Some(preview) => Ok(preview.episode(previews::index_of(id))),
+            None => self.library().episode(id),
+        }
+    }
+
+    pub fn notes(&self, id: EpisodeId) -> Result<Option<(NotesFormat, String)>> {
+        let Some(preview) = self.preview_of(id) else {
+            let note = self.library().note(id)?;
+            return Ok(note.map(|note| (note.format, note.text)));
+        };
+        let item = preview.feed.episodes.get(previews::index_of(id));
+        Ok(item.map(|item| (item.notes_format, item.notes.clone())))
+    }
+
+    pub fn set_sort(&self, id: PodcastId, sort: Sort) {
+        if is_preview(id.0) {
+            (self.0.looked_at).change(id, |preview| preview.podcast.sort = sort);
+            self.changed();
+        } else {
+            self.change(|library| library.change_podcast(id, |p| p.sort = sort));
+        }
+    }
+
+    /// Gets the episodes of a podcast that only has some, each asked for by itself.
+    pub fn complete(&self, id: PodcastId) {
+        let engine = self.clone();
+        if let Some(preview) = self
+            .preview(id)
+            .filter(|preview| preview.podcast.is_partial())
+        {
+            self.0.rt.spawn(async move {
+                let looked_at = &engine.0.looked_at;
+                match engine.fetch_whole(&preview.podcast.source).await {
+                    Ok((_, feed, synced)) => {
+                        engine.preview_covers(&feed);
+                        looked_at.complete(id, feed, synced);
+                    }
+                    Err(e) => looked_at
+                        .change(id, |preview| preview.podcast.error = Some(format!("{e:#}"))),
+                }
+                engine.changed();
+            });
+        } else if let Ok(Some(podcast)) = self.library().podcast(id)
+            && podcast.is_partial()
+        {
+            self.0.rt.spawn(async move {
+                engine.refresh_one(podcast).await;
+                engine.fetch_covers().await;
+            });
+        }
+    }
+
+    /// Does something with an episode, which keeps it if it was only looked at.
+    pub fn act(&self, id: EpisodeId, act: impl FnOnce(&Engine, EpisodeId) + Send + 'static) {
+        let id = self.current_episode(id);
+        let Some(preview) = self.preview_of(id) else {
+            return act(self, id);
+        };
+        let index = previews::index_of(id);
+        self.keep(preview, Some(index), move |engine, _, episode| {
+            if let Some(id) = episode {
+                act(engine, id);
+            }
+        });
+    }
+
+    fn keep(
+        &self,
+        preview: Arc<Preview>,
+        index: Option<usize>,
+        then: impl FnOnce(&Engine, PodcastId, Option<EpisodeId>) + Send + 'static,
+    ) {
+        let engine = self.clone();
+        self.0.rt.spawn_blocking(move || {
+            match (engine.library()).keep(preview.podcast.clone(), &preview.feed, index) {
+                Ok((podcast, episode)) => then(&engine, podcast, episode),
+                Err(e) => engine.notice(format!("{e:#}"), true),
+            }
+            engine.changed();
+            let covers = engine.clone();
+            engine
+                .0
+                .rt
+                .spawn(async move { covers.fetch_covers().await });
+        });
+    }
+
+    /// Subscribes to a podcast that was looked at, or that is archived.
+    pub fn subscribe_here(&self, id: PodcastId) {
+        let id = self.current_podcast(id);
+        let Some(preview) = self.preview(id) else {
+            return self.restore(id);
+        };
+        let is_partial = preview.podcast.is_partial();
+        self.keep(preview, None, move |engine, id, _| {
+            engine.change(|library| library.restore(id));
+            if is_partial {
+                engine.complete(id);
+            }
+        });
+    }
+
+    /// What was searched for last, to go back to.
+    pub fn last_search(&self) -> Option<(String, Vec<Found>)> {
+        self.0.last_search.lock().unwrap().clone()
+    }
+
+    pub fn forget_search(&self) {
+        *self.0.last_search.lock().unwrap() = None;
     }
 
     /// Subscribes to what an OPML file lists.
@@ -367,6 +635,7 @@ impl Engine {
             let images: Vec<_> = found.iter().filter_map(|f| f.image.clone()).collect();
             let previews = engine.clone();
             tokio::spawn(async move { previews.fetch_previews(images).await });
+            *engine.0.last_search.lock().unwrap() = Some((words, found.clone()));
             Ok(found)
         });
         task.await?
@@ -535,7 +804,7 @@ impl Engine {
                     1 => "1 new episode".into(),
                     n => format!("{n} new episodes"),
                 };
-                if podcast.arrivals != Arrivals::Nowhere {
+                if podcast.arrivals != Arrivals::Nowhere && !podcast.archived {
                     let title = &podcast.title;
                     let lines = new.iter().map(|episode| format!("{title}: {episode}"));
                     self.0.news.lock().unwrap().extend(lines);
@@ -554,19 +823,13 @@ impl Engine {
     }
 
     async fn check(&self, podcast: &Podcast) -> Result<Vec<String>> {
-        let known = Validators {
-            etag: podcast.etag.clone(),
-            last_modified: podcast.last_modified.clone(),
-        };
-        match podcast.source.fetch(&self.0.net, &known).await? {
+        match podcast.source.fetch(&self.0.net, &podcast.synced).await? {
             Fetched::NotModified => {
                 self.library().set_checked(podcast.id, None)?;
                 Ok(vec![])
             }
-            Fetched::Feed(feed, validators) => {
-                let new = self
-                    .library()
-                    .update_podcast(podcast.id, &feed, validators)?;
+            Fetched::Feed(feed, synced) => {
+                let new = self.library().update_podcast(podcast.id, &feed, synced)?;
                 if podcast.source.is_folder() {
                     // What plays can be of a file that is gone.
                     self.0.player.send(Command::Reload);

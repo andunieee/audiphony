@@ -7,7 +7,7 @@ use freya::{prelude::*, router::*};
 use crate::{
     app::{Route, use_app},
     engine::Engine,
-    feed::{Feed, FeedChapters, FeedEpisode, Validators},
+    feed::{Feed, FeedChapters, FeedEpisode},
     library::{Library, now},
     store::*,
     ui::theme,
@@ -60,8 +60,8 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
         let source = Source::Rss {
             url: format!("https://example.com/{title}"),
         };
-        let id = library.add_podcast(source, &feed(title, 30), Validators::default())?;
-        library.update_podcast(id, &feed(title, 33), Validators::default())?;
+        let id = library.add_podcast(source, &feed(title, 30), synced())?;
+        library.update_podcast(id, &feed(title, 33), synced())?;
         first.get_or_insert(id);
     }
     let id = first.unwrap();
@@ -97,6 +97,19 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
     Ok(id)
 }
 
+fn synced() -> Synced {
+    Synced::Rss {
+        etag: None,
+        last_modified: None,
+    }
+}
+
+fn shown() -> Source {
+    Source::Rss {
+        url: "https://example.com/looking".into(),
+    }
+}
+
 #[test]
 #[ignore = "writes pictures"]
 fn shots() {
@@ -113,9 +126,11 @@ fn shots() {
     };
     let old = engine
         .library()
-        .add_podcast(old, &feed("Long Gone Show", 3), Validators::default());
+        .add_podcast(old, &feed("Long Gone Show", 3), synced());
     engine.library().archive(old.unwrap()).unwrap();
     let episode = engine.library().episodes_of(id).unwrap()[4].episode.id;
+    let preview = engine.show(shown(), feed("Just Looking", 12));
+    let glimpse = engine.episodes_of(preview).unwrap()[3].episode.id;
     let out = std::env::var_os("SHOTS_DIR").map_or("target/shots".into(), PathBuf::from);
     std::fs::create_dir_all(&out).unwrap();
     for (name, route) in [
@@ -124,6 +139,8 @@ fn shots() {
         ("episodes", Route::Episodes),
         ("podcast", Route::Podcast { id: id.0 }),
         ("episode", Route::Episode { id: episode.0 }),
+        ("preview", Route::Podcast { id: preview.0 }),
+        ("preview-episode", Route::Episode { id: glimpse.0 }),
         ("queue", Route::Queue),
         ("downloads", Route::Downloads),
         ("history", Route::History),
@@ -242,5 +259,42 @@ fn dragging_reorders_the_queue() {
     runner.sync_and_update();
     let at = queue().iter().position(|id| *id == first).unwrap();
     assert!(at > 7, "only got to {at}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_preview_becomes_the_podcast() {
+    let dir = std::env::temp_dir().join(format!("podmaster-preview-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let id = engine.show(shown(), feed("Just Looking", 12));
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(move || {
+            RouterConfig::default().with_initial_path(Route::Podcast { id: id.0 })
+        })
+        .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(390., 844.), |_| {}, 1.);
+    runner.sync_and_update();
+    let button = |runner: &freya_testing::TestingRunner| {
+        let found = runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == "Subscribe").then(|| node.layout().area.center())
+        });
+        found.map(|at| (f64::from(at.x), f64::from(at.y)))
+    };
+    let at = button(&runner).unwrap();
+    runner.press_touch_at(at);
+    runner.release_touch_at(at);
+    runner.sync_and_update();
+    runner.poll(Duration::from_millis(10), Duration::from_millis(600));
+    runner.sync_and_update();
+    assert!(button(&runner).is_none());
+    let podcasts = engine.library().podcasts().unwrap();
+    assert!(podcasts.len() == 1 && !podcasts[0].podcast.archived);
     let _ = std::fs::remove_dir_all(dir);
 }

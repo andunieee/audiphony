@@ -1,5 +1,12 @@
 pub use schema::*;
 
+impl Podcast {
+    /// Whether only some of its episodes were ever fetched, each by itself.
+    pub fn is_partial(&self) -> bool {
+        self.synced == Synced::Never
+    }
+}
+
 #[orangedb::schema]
 pub mod schema {
     #[embed]
@@ -21,6 +28,25 @@ pub mod schema {
         Folder {
             place: String,
         },
+    }
+
+    /// Up to where a podcast was read as a whole, to ask only for what changed since.
+    #[embed]
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub enum Synced {
+        #[default]
+        Never,
+        /// What the server told of the feed.
+        Rss {
+            etag: Option<String>,
+            last_modified: Option<String>,
+        },
+        /// The time of the last event of each relay.
+        Nostr { relays: Vec<(String, u32)> },
+        /// The ids of the newest videos.
+        YouTube { newest: Vec<String> },
+        /// Changes along with the files.
+        Folder { fingerprint: String },
     }
 
     /// Where new episodes go.
@@ -69,8 +95,7 @@ pub mod schema {
         pub added_at: u64,
         pub checked_at: u64,
         pub error: Option<String>,
-        pub etag: Option<String>,
-        pub last_modified: Option<String>,
+        pub synced: Synced,
     }
 
     #[embed]

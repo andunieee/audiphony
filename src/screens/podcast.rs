@@ -1,12 +1,14 @@
 use freya::{icons::lucide, prelude::*, router::RouterContext};
 
+use super::add::subscribed;
 use super::episodes::FindBar;
 use super::row::{EpisodeList, ListKind};
 use crate::{
     app::Route,
     fmt,
     library::{Filter, arrange},
-    store::{Arrivals, PodcastId},
+    previews::is_preview,
+    store::{Arrivals, Podcast, PodcastId},
     system,
     ui::*,
 };
@@ -40,23 +42,30 @@ impl Component for PodcastScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let colors = colors();
-        let id = PodcastId(self.id);
+        let id = engine.current_podcast(PodcastId(self.id));
+        let previewed = is_preview(id.0);
+        use_side_effect_with_deps(&id, {
+            let engine = engine.clone();
+            move |id| engine.complete(*id)
+        });
         let mut about = use_state(|| false);
         let mut leaving = use_state(|| false);
         let mut finding = use_state(|| false);
         let mut query = use_state(String::new);
         let mut filter = use_state(Filter::default);
-        let Some(podcast) = loaded(engine.library().podcast(id)) else {
+        let Some(podcast) = loaded(engine.podcast(id)) else {
             return rect()
                 .expanded()
                 .child(header("Podcast", true, vec![]))
                 .child(empty("This podcast is gone."));
         };
-        let episodes = loaded(engine.library().episodes_of(id));
+        let episodes = loaded(engine.episodes_of(id));
         let global = engine.library().settings().speed;
         let (archived, favorite) = (podcast.archived, podcast.favorite);
         let stars = engine.library().settings().favorite_episodes;
 
+        let subscriber = engine.clone();
+        let partial = podcast.is_partial() && podcast.error.is_none();
         let top = rect()
             .horizontal()
             .width(Size::fill())
@@ -75,18 +84,24 @@ impl Component for PodcastScreen {
                         colors.text,
                     ))
                     .child(line(
-                        format!("{} episodes", episodes.len()),
+                        match episodes.len() {
+                            1 => "1 episode".into(),
+                            n => format!("{n} episodes"),
+                        },
                         13.,
                         colors.dim,
                     ))
-                    .maybe(archived, |el| {
+                    .maybe(archived && !partial, |el| {
                         el.child(line("Archived, not checked for new episodes", 13., ACCENT))
+                    })
+                    .maybe(partial, |el| {
+                        el.child(line("Getting its other episodes…", 13., colors.dim))
                     })
                     .maybe(!archived && !podcast.updates, |el| {
                         el.child(line("Not checked for new episodes", 13., colors.dim))
                     })
                     .maybe(
-                        !archived && podcast.updates && podcast.checked_at > 0,
+                        !archived && !previewed && podcast.updates && podcast.checked_at > 0,
                         |el| {
                             el.child(line(
                                 format!(
@@ -101,6 +116,16 @@ impl Component for PodcastScreen {
                     )
                     .map(podcast.error.clone(), |el, error| {
                         el.child(line(error, 13., colors.error))
+                    })
+                    .maybe(archived || previewed, |el| {
+                        el.child(rect().margin((4., 0., 0., 0.)).child(text_button(
+                            "Subscribe",
+                            true,
+                            move || {
+                                subscriber.subscribe_here(id);
+                                subscribed();
+                            },
+                        )))
                     }),
             );
 
@@ -122,13 +147,17 @@ impl Component for PodcastScreen {
         let settings_button = icon_button(
             if about() {
                 lucide::x()
+            } else if previewed {
+                lucide::info()
             } else {
                 lucide::settings_2()
             },
             colors.text,
             move || about.toggle(),
         );
-        let content = if about() {
+        let content = if about() && previewed {
+            page(information(&podcast)).into_element()
+        } else if about() {
             let own = podcast.speed.is_some();
             let speed = podcast.speed.unwrap_or(global);
             let set = {
@@ -144,8 +173,7 @@ impl Component for PodcastScreen {
             let (deletions, deletion) = named(&DELETIONS, &podcast.delete_played);
             let (booster, sorter, deleter) = (engine.clone(), engine.clone(), engine.clone());
             let updater = engine.clone();
-            let website = podcast.website.clone();
-            page(vec![
+            let mut content = vec![
                 segmented(&["Global speed", "Own speed"], usize::from(own), move |i| {
                     pick((i == 1).then_some(speed))
                 })
@@ -206,23 +234,9 @@ impl Component for PodcastScreen {
                     },
                 )
                 .into_element(),
-                rect()
-                    .map(website, |el, url| {
-                        el.child(text_button("Open website", false, move || {
-                            system::open_url(&url)
-                        }))
-                    })
-                    .into_element(),
-                SelectableText::new()
-                    .width(Size::fill())
-                    .font_size(14.)
-                    .span(fmt::html_to_text(&podcast.description))
-                    .into_element(),
-                SelectableText::new()
-                    .width(Size::fill())
-                    .font_size(13.)
-                    .span(podcast.source.address())
-                    .into_element(),
+            ];
+            content.extend(information(&podcast));
+            content.extend([
                 rect()
                     .margin((0., 0., 120., 0.))
                     .child(if archived {
@@ -264,8 +278,8 @@ impl Component for PodcastScreen {
                     },
                 )
                 .into_element(),
-            ])
-            .into_element()
+            ]);
+            page(content).into_element()
         } else if episodes.is_empty() {
             empty("This podcast has no episodes.").into_element()
         } else {
@@ -279,9 +293,7 @@ impl Component for PodcastScreen {
                         query,
                         filter,
                         sort: podcast.sort,
-                        on_sort: EventHandler::new(move |sort| {
-                            sorter.change(|library| library.change_podcast(id, |p| p.sort = sort))
-                        }),
+                        on_sort: EventHandler::new(move |sort| sorter.set_sort(id, sort)),
                     })
                 })
                 .child(rect().width(Size::fill()).height(Size::flex(1.)).child(
@@ -304,11 +316,11 @@ impl Component for PodcastScreen {
             .child(header(
                 podcast.title,
                 true,
-                vec![
-                    favorite_button.into_element(),
-                    find_button.into_element(),
-                    settings_button.into_element(),
-                ],
+                (!previewed)
+                    .then(|| favorite_button.into_element())
+                    .into_iter()
+                    .chain([find_button.into_element(), settings_button.into_element()])
+                    .collect(),
             ))
             .child(top)
             .child(
@@ -318,4 +330,26 @@ impl Component for PodcastScreen {
                     .child(content),
             )
     }
+}
+
+fn information(podcast: &Podcast) -> Vec<Element> {
+    vec![
+        rect()
+            .map(podcast.website.clone(), |el, url| {
+                el.child(text_button("Open website", false, move || {
+                    system::open_url(&url)
+                }))
+            })
+            .into_element(),
+        SelectableText::new()
+            .width(Size::fill())
+            .font_size(14.)
+            .span(fmt::html_to_text(&podcast.description))
+            .into_element(),
+        SelectableText::new()
+            .width(Size::fill())
+            .font_size(13.)
+            .span(podcast.source.address())
+            .into_element(),
+    ]
 }

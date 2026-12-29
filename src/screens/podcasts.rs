@@ -18,9 +18,14 @@ impl Component for PodcastsScreen {
         let all = podcasts.len();
         podcasts.retain(|view| !view.podcast.archived);
         let archived = all - podcasts.len();
+        let searched = engine.clone();
+        let add = move || {
+            searched.forget_search();
+            open(Route::Add);
+        };
         let mut buttons = vec![
             icon_button(lucide::search(), colors().text, || open(Route::Episodes)).into_element(),
-            icon_button(lucide::plus(), colors().text, || open(Route::Add)).into_element(),
+            icon_button(lucide::plus(), colors().text, add.clone()).into_element(),
             RefreshButton.into_element(),
         ];
         buttons.extend(settings_button(wide));
@@ -30,7 +35,7 @@ impl Component for PodcastsScreen {
                 .center()
                 .spacing(18.)
                 .child(label().color(colors().dim).text("No podcasts yet."))
-                .child(text_button("Add a podcast", true, || open(Route::Add)))
+                .child(text_button("Add a podcast", true, add.clone()))
                 .maybe(archived > 0, |el| el.child(archived_button(archived)))
                 .into_element()
         } else {

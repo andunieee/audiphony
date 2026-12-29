@@ -1,5 +1,5 @@
 pub mod folder;
-mod nostr;
+pub mod nostr;
 pub mod opml;
 mod rss;
 pub mod search;
@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail};
 
-use crate::store::{Audio, Chapter, NotesFormat, Source};
+use crate::store::{Audio, Chapter, NotesFormat, Source, Synced};
 
 /// What the sources reach their podcasts through.
 #[derive(Clone)]
@@ -29,17 +29,10 @@ impl Net {
     }
 }
 
-/// What a source gave to ask it only for what changed since.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Validators {
-    pub etag: Option<String>,
-    pub last_modified: Option<String>,
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Fetched {
     NotModified,
-    Feed(Feed, Validators),
+    Feed(Feed, Synced),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,12 +76,56 @@ pub struct FeedEpisode {
 /// Whether what was typed is an address, and not words to search for.
 pub fn is_address(input: &str) -> bool {
     let input = input.trim();
-    let nostr = ["npub1", "nprofile1", "naddr1", "nostr:"];
+    let nostr = ["npub1", "nprofile1", "naddr1", "nevent1", "note1", "nostr:"];
     input.contains("://")
         || input.starts_with("feed:")
         || (input.starts_with('@') && !input.contains(char::is_whitespace))
         || nostr.iter().any(|start| input.starts_with(start))
         || (input.contains('.') && !input.contains(char::is_whitespace) && !input.ends_with('.'))
+}
+
+/// An episode that can be had without the rest of its podcast.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Single {
+    /// Hex id and pubkey of a nostr event.
+    Event {
+        id: String,
+        author: Option<String>,
+        relays: Vec<String>,
+    },
+    Video(String),
+}
+
+impl Single {
+    /// Its podcast with only that episode, and the source set.
+    pub async fn fetch(&self, net: &Net) -> Result<Feed> {
+        match self {
+            Single::Event { id, author, relays } => {
+                net.nostr.single(id, author.as_deref(), relays).await
+            }
+            Single::Video(id) => net.youtube.single(id).await,
+        }
+    }
+}
+
+/// What an address is of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Podcast(Source),
+    Episode(Single),
+}
+
+impl Target {
+    pub fn parse(input: &str) -> Result<Target> {
+        let input = input.trim();
+        if let Some(event) = nostr::parse_event(input)? {
+            return Ok(Target::Episode(event));
+        }
+        if let Some(video) = youtube::parse_video(input) {
+            return Ok(Target::Episode(Single::Video(video)));
+        }
+        Source::parse(input).map(Target::Podcast)
+    }
 }
 
 impl Source {
@@ -146,7 +183,7 @@ impl Source {
         }
     }
 
-    pub async fn fetch(&self, net: &Net, known: &Validators) -> Result<Fetched> {
+    pub async fn fetch(&self, net: &Net, known: &Synced) -> Result<Fetched> {
         match self {
             Source::Rss { url } => rss::fetch(&net.http, url, known).await,
             Source::Nostr { pubkey, relays } => net.nostr.fetch(pubkey, relays, known).await,
@@ -201,6 +238,32 @@ mod tests {
         assert!(!is_address("planet money") && !is_address("Mr. Robot"));
         for input in ["", "ftp://a.com/feed", "not an address"] {
             assert!(Source::parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn tells_episodes_from_podcasts() {
+        for (input, video) in [
+            ("https://youtu.be/dQw4w9WgXcQ?si=x", Some("dQw4w9WgXcQ")),
+            (
+                "youtube.com/watch?v=dQw4w9WgXcQ&t=3&list=RDx",
+                Some("dQw4w9WgXcQ"),
+            ),
+            (
+                "https://m.youtube.com/shorts/dQw4w9WgXcQ",
+                Some("dQw4w9WgXcQ"),
+            ),
+            ("https://www.youtube.com/watch?v=x&list=PLabc", None),
+            ("@show", None),
+            ("https://a.com/watch?v=x", None),
+        ] {
+            let video = video.map(|id| Target::Episode(Single::Video(id.into())));
+            let podcast = || Target::Podcast(Source::parse(input).unwrap());
+            assert_eq!(
+                Target::parse(input).unwrap(),
+                video.unwrap_or_else(podcast),
+                "{input}"
+            );
         }
     }
 

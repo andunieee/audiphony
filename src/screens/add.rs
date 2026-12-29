@@ -2,6 +2,7 @@ use freya::{clipboard::Clipboard, icons::lucide, prelude::*, router::RouterConte
 
 use crate::{
     app::{Route, open},
+    engine::Place,
     feed::{is_address, search::Found},
     store::Source,
     system,
@@ -15,10 +16,11 @@ impl Component for AddScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
         let colors = colors();
-        let mut input = use_state(String::new);
+        let last = use_hook(|| engine.last_search());
+        let mut input = use_state(|| last.clone().map_or_else(String::new, |(words, _)| words));
         let mut busy = use_state(|| false);
         let mut error = use_state(|| None::<String>);
-        let mut found = use_state(|| None::<Vec<Found>>);
+        let mut found = use_state(|| last.map(|(_, found)| found));
 
         let submit = move || {
             let text = input.peek().trim().to_owned();
@@ -30,11 +32,8 @@ impl Component for AddScreen {
             let engine = engine.clone();
             spawn(async move {
                 if is_address(&text) {
-                    match engine.subscribe(text).await {
-                        Ok(id) => {
-                            subscribed();
-                            RouterContext::get().replace(Route::Podcast { id: id.0 })
-                        }
+                    match engine.look_up(text).await {
+                        Ok(place) => RouterContext::get().replace(route_to(place)),
                         Err(e) => error.set(Some(format!("{e:#}"))),
                     }
                 } else {
@@ -71,7 +70,7 @@ impl Component for AddScreen {
         };
         let mut on_submit = submit.clone();
         let button = if is_address(&input.read()) {
-            "Subscribe"
+            "Open"
         } else {
             "Search"
         };
@@ -80,7 +79,7 @@ impl Component for AddScreen {
             label()
                 .font_size(14.)
                 .color(colors.dim)
-                .text("Search Apple Podcasts, fyyd and nostr, or paste an RSS feed, an npub, or a YouTube channel or playlist. A folder of audio files on this device can be a podcast too.")
+                .text("Search Apple Podcasts, fyyd and nostr, or paste the address of a podcast or an episode: RSS, nostr or YouTube. A folder of audio files on this device can be a podcast too.")
                 .into_element(),
             Input::new(input)
                 .placeholder("Name or https://example.com/feed.xml")
@@ -142,9 +141,16 @@ impl Component for AddScreen {
 }
 
 /// Android asks whether the app may notify once there is something to notify of.
-fn subscribed() {
+pub fn subscribed() {
     #[cfg(target_os = "android")]
     crate::android::call_activity(jni::jni_str!("askToNotify"));
+}
+
+fn route_to(place: Place) -> Route {
+    match place {
+        Place::Podcast(id) => Route::Podcast { id: id.0 },
+        Place::Episode(id) => Route::Episode { id: id.0 },
+    }
 }
 
 #[derive(PartialEq)]
@@ -164,12 +170,24 @@ impl Component for FoundRow {
             .flatten()
             .filter(|podcast| !podcast.archived)
             .map(|podcast| podcast.id.0);
+        let (adder, address) = (engine.clone(), url.clone());
         let mark = if busy() {
             CircularLoader::new().size(20.).into_element()
         } else if have.is_some() {
             icon(lucide::circle_check(), 22., ACCENT).into_element()
         } else {
-            icon(lucide::circle_plus(), 22., colors.text).into_element()
+            icon_button(lucide::circle_plus(), colors.text, move || {
+                busy.set(true);
+                let (engine, url) = (adder.clone(), address.clone());
+                spawn(async move {
+                    match engine.subscribe(url).await {
+                        Ok(_) => subscribed(),
+                        Err(e) => engine.notice(format!("{e:#}"), true),
+                    }
+                    busy.set(false);
+                });
+            })
+            .into_element()
         };
         let picture = cover(&engine, self.found.image.as_deref(), 52.);
         rect()
@@ -189,11 +207,12 @@ impl Component for FoundRow {
                 busy.set(true);
                 let (engine, url) = (engine.clone(), url.clone());
                 spawn(async move {
-                    match engine.subscribe(url).await {
-                        Ok(_) => subscribed(),
+                    let found = engine.look_up(url).await;
+                    busy.set(false);
+                    match found {
+                        Ok(place) => open(route_to(place)),
                         Err(e) => engine.notice(format!("{e:#}"), true),
                     }
-                    busy.set(false);
                 });
             })
             .child(picture)

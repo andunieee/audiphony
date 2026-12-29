@@ -91,6 +91,7 @@ fn goes_there_and_back() {
                     .collect();
                 let podcast = Podcast {
                     id: PodcastId(0),
+                    synced: Synced::Never,
                     ..view.podcast
                 };
                 (podcast, episodes)
@@ -131,6 +132,7 @@ fn reads_old_versions_and_refuses_others() {
     assert_eq!((report.podcasts, report.episodes), (1, 1));
     assert_eq!(report.left_out[0].0, "Bad");
     let podcast = library.podcasts().unwrap().remove(0).podcast;
+    assert!(!podcast.is_partial());
     assert!(
         podcast.updates
             && !podcast.archived

@@ -14,9 +14,9 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn feed(place: &str) -> (Feed, Validators) {
-    match read(place, None).unwrap() {
-        Fetched::Feed(feed, validators) => (feed, validators),
+fn feed(place: &str) -> (Feed, Synced) {
+    match read(place, &Synced::Never).unwrap() {
+        Fetched::Feed(feed, synced) => (feed, synced),
         Fetched::NotModified => panic!("nothing was known"),
     }
 }
@@ -29,7 +29,7 @@ fn titles(feed: &Feed) -> Vec<&str> {
 fn lists_audio_without_tags() {
     let dir = temp_dir("folder");
     let place = dir.to_str().unwrap();
-    assert!(read(place, None).is_err());
+    assert!(read(place, &Synced::Never).is_err());
     std::fs::create_dir(dir.join("sub.mp3")).unwrap();
     for name in ["2.mp3", "1.MP3", "._1.mp3", "notes.txt", "Cover.jpg"] {
         std::fs::write(dir.join(name), "x").unwrap();
@@ -44,11 +44,10 @@ fn lists_audio_without_tags() {
     assert_eq!(first.episodes[0].guid, "2.mp3");
     assert!(first.image.unwrap().ends_with("Cover.jpg"));
 
-    let etag = known.etag.as_deref();
-    assert_eq!(read(place, etag).unwrap(), Fetched::NotModified);
+    assert_eq!(read(place, &known).unwrap(), Fetched::NotModified);
     std::fs::write(dir.join("3.ogg"), "x").unwrap();
-    assert_ne!(read(place, etag).unwrap(), Fetched::NotModified);
-    assert!(read("/nowhere/at/all", None).is_err());
+    assert_ne!(read(place, &known).unwrap(), Fetched::NotModified);
+    assert!(read("/nowhere/at/all", &Synced::Never).is_err());
 }
 
 #[test]

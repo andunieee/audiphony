@@ -375,12 +375,14 @@ impl Component for QueueButton {
             (lucide::list_plus(), colors().dim)
         };
         icon_button(glyph, color, move || {
-            engine.change(|library| {
-                if queued {
-                    library.unqueue(id)
-                } else {
-                    library.enqueue(id, false)
-                }
+            engine.act(id, move |engine, id| {
+                engine.change(|library| {
+                    if queued {
+                        library.unqueue(id)
+                    } else {
+                        library.enqueue(id, false)
+                    }
+                })
             })
         })
     }
@@ -423,7 +425,9 @@ impl Component for DownloadButton {
                     engine.download(id)
                 })
             }
-            None => icon_button(lucide::download(), colors.dim, move || engine.download(id)),
+            None => icon_button(lucide::download(), colors.dim, move || {
+                engine.act(id, |engine, id| engine.download(id))
+            }),
         }
     }
 }
@@ -446,10 +450,12 @@ impl Component for PlayButton {
             lucide::play()
         };
         round_button(glyph, 36., ACCENT, ACCENT.with_a(30), move || {
-            engine.player().send(if is_current {
-                Command::Toggle
-            } else {
-                Command::Play(id)
+            engine.act(id, move |engine, id| {
+                engine.player().send(if is_current {
+                    Command::Toggle
+                } else {
+                    Command::Play(id)
+                })
             })
         })
     }
