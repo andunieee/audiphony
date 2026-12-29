@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Podmaster
+GenericName=Podcast player
+Comment=Listen to podcasts from RSS, nostr and YouTube
+Exec=podmaster
+Icon=dev.podmaster.app
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=podcast;rss;nostr;youtube;audio;
+StartupNotify=true
+StartupWMClass=dev.podmaster.app

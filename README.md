@@ -1,20 +1,64 @@
+<p align="center"><img src="assets/logo.svg" alt="" width="120"></p>
+
 # Podmaster
 
-A podcast player for desktop and Android, made with [Freya](https://freyaui.dev). It keeps everything in an
-[orangedb](https://crates.io/crates/orangedb) file.
+A podcast player for Linux, Windows, macOS and Android, made with [Freya](https://freyaui.dev).
+
+<p align="center">
+  <img src="assets/desktop.png" alt="A podcast on the desktop" height="380">
+  <img src="assets/phone.png" alt="The player on a phone" height="380">
+</p>
+
+## Features
+
+- RSS and [nostr](https://nips.nostr.com/f4.md) podcasts, and YouTube channels and playlists
+- Search by name on Apple Podcasts, fyyd and nostr, or add by address
+- Streaming, and downloads that resume
+- Inbox, queue, favorites and history
+- Chapters and a sleep timer
+- Speed and volume boost, for all podcasts or each one
+- OPML import and export
+- On Android, background playback and notifications of new episodes
+- No account: everything stays on your device
+
+## Install
+
+Get the file for your system from the [latest release](https://github.com/andunieee/podmaster/releases/latest).
+
+| System | File | Notes |
+| --- | --- | --- |
+| Debian, Ubuntu | `.deb` | `sudo apt install ./podmaster-*.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./podmaster-*.rpm`; libmpv comes from [RPM Fusion](https://rpmfusion.org) if Fedora lacks it |
+| Arch | `.pkg.tar.zst` | `sudo pacman -U podmaster-*.pkg.tar.zst` |
+| Other Linux | `.AppImage`, `.tar.gz` | needs libmpv, usually in the package `mpv` or `libmpv2` |
+| Windows | `setup` `.exe`, or `.zip` to run without installing | unsigned: More info → Run anyway |
+| macOS (Apple Silicon) | `.dmg` | needs `brew install mpv`; unsigned: `xattr -dr com.apple.quarantine /Applications/Podmaster.app` |
+| Android 8+ (arm64) | `.apk` | |
+
+On the desktop, YouTube podcasts also need [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the `PATH`. The Android app
+carries it.
+
+Data lives in `~/.local/share/podmaster` (`%LOCALAPPDATA%\podmaster-data` on Windows), or wherever `PODMASTER_HOME` says.
+
+## Build
+
+With Rust and [just](https://just.systems):
 
 ```sh
-just desktop   # run it; playing needs libmpv, and YouTube yt-dlp
+just desktop   # run it
 just android   # build it and install it on the connected devices
+just apk       # release .apk
 just test
 just shots     # draw every screen to target/shots
 ```
 
-It plays RSS and nostr podcasts, and YouTube channels and playlists. The first two can be searched for by name, all
-can be added by address. It reads and writes OPML, and has a queue, chapters, a sleep timer, downloads that resume,
-per-podcast speed and loudness, and on Android a check for new episodes in the background.
+Android needs a JDK 21, `cargo-ndk`, the SDK platform 36.1 and the NDK 28.2.
 
-Data lives in `~/.local/share/podmaster`, or wherever `PODMASTER_HOME` says.
+`.github/workflows/release.yml` builds every package, with the scripts in `packaging/`, and releases them when a `v*` tag
+is pushed; the tag is the version. The `.apk` is signed with the secrets `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+
+The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from it.
 
 ## Code
 

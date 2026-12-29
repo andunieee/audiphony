@@ -11,6 +11,7 @@ fn main() {
             WindowConfig::new(move || podmaster::app(shown.clone()))
                 .with_title("Podmaster")
                 .with_app_id("dev.podmaster.app")
+                .with_icon_bytes(include_bytes!("../packaging/icons/256.png"))
                 .with_size(1000., 720.)
                 .with_min_size(340., 480.),
         ),

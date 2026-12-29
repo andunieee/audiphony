@@ -187,7 +187,13 @@ impl YouTube {
 
     #[cfg(not(target_os = "android"))]
     async fn command(&self) -> Result<Command> {
-        Ok(Command::new(&self.program))
+        let mut command = Command::new(&self.program);
+        if cfg!(target_os = "macos") {
+            // Apps opened from the Finder do not get Homebrew's folders.
+            let path = std::env::var("PATH").unwrap_or_default();
+            command.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin"));
+        }
+        Ok(command)
     }
 
     #[cfg(target_os = "android")]

@@ -9,6 +9,7 @@ use crate::{
     ui::*,
 };
 
+const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
 const SIDEBAR_FROM: f32 = 760.;
 const CONTENT_WIDTH: f32 = 860.;
 const TOAST_MS: u64 = 5_000;
@@ -23,6 +24,10 @@ fn data_dir() -> PathBuf {
     let var = |name| std::env::var_os(name).map(PathBuf::from);
     var("PODMASTER_HOME")
         .or_else(|| var("XDG_DATA_HOME").map(|dir| dir.join("podmaster")))
+        .or_else(|| {
+            let dir = cfg!(windows).then(|| var("LOCALAPPDATA")).flatten();
+            dir.map(|dir| dir.join("podmaster-data"))
+        })
         .or_else(|| var("HOME").map(|dir| dir.join(".local/share/podmaster")))
         .unwrap_or_else(|| "podmaster-data".into())
 }
@@ -299,9 +304,17 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
         .spacing(4.)
         .background(colors.surface)
         .child(
-            line("Podmaster", 21., colors.text)
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .margin((6., 12., 18., 12.)),
+            rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(10.)
+                .margin((4., 12., 16., 10.))
+                .child(
+                    SvgViewer::new(LOGO)
+                        .width(Size::px(28.))
+                        .height(Size::px(28.)),
+                )
+                .child(line("Podmaster", 21., colors.text).font_weight(FontWeight::EXTRA_BOLD)),
         )
         .children(
             TABS.into_iter()
