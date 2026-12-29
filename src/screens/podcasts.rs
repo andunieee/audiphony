@@ -14,7 +14,10 @@ impl Component for PodcastsScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let wide = use_wide();
-        let podcasts = loaded(engine.library().podcasts());
+        let mut podcasts = loaded(engine.library().podcasts());
+        let all = podcasts.len();
+        podcasts.retain(|view| !view.archived);
+        let archived = all - podcasts.len();
         let mut buttons = vec![
             icon_button(lucide::search(), colors().text, || open(Route::Episodes)).into_element(),
             icon_button(lucide::plus(), colors().text, || open(Route::Add)).into_element(),
@@ -28,20 +31,10 @@ impl Component for PodcastsScreen {
                 .spacing(18.)
                 .child(label().color(colors().dim).text("No podcasts yet."))
                 .child(text_button("Add a podcast", true, || open(Route::Add)))
+                .maybe(archived > 0, |el| el.child(archived_button(archived)))
                 .into_element()
         } else {
-            VirtualScrollView::new_with_data(podcasts.clone(), |item, all: &Vec<PodcastView>| {
-                rect()
-                    .key(all[item.index].podcast.id.0)
-                    .width(Size::fill())
-                    .height(Size::px(item.size))
-                    .child(PodcastRow {
-                        view: all[item.index].clone(),
-                    })
-            })
-            .length(podcasts.len())
-            .item_size(80.)
-            .into_element()
+            list(podcasts, archived).into_element()
         };
         rect()
             .expanded()
@@ -54,6 +47,57 @@ impl Component for PodcastsScreen {
                     .child(content),
             )
     }
+}
+
+#[derive(PartialEq)]
+pub struct ArchivedScreen;
+
+impl Component for ArchivedScreen {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let mut podcasts = loaded(engine.library().podcasts());
+        podcasts.retain(|view| view.archived);
+        let content = if podcasts.is_empty() {
+            empty("No archived podcasts.").into_element()
+        } else {
+            list(podcasts, 0).into_element()
+        };
+        rect()
+            .expanded()
+            .content(Content::flex())
+            .child(header("Archived", true, vec![]))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(content),
+            )
+    }
+}
+
+fn archived_button(count: usize) -> Rect {
+    text_button(format!("Archived ({count})"), false, || {
+        open(Route::Archived)
+    })
+}
+
+/// The podcasts, then a way to the archived ones if there are any.
+fn list(podcasts: Vec<PodcastView>, archived: usize) -> impl IntoElement {
+    let length = podcasts.len() + usize::from(archived > 0);
+    VirtualScrollView::new_with_data(podcasts, move |item, all: &Vec<PodcastView>| {
+        let row = rect().width(Size::fill()).height(Size::px(item.size));
+        match all.get(item.index) {
+            Some(view) => row
+                .key(view.podcast.id.0)
+                .child(PodcastRow { view: view.clone() }),
+            None => row
+                .key("archived")
+                .center()
+                .child(archived_button(archived)),
+        }
+    })
+    .length(length)
+    .item_size(80.)
 }
 
 #[derive(PartialEq)]

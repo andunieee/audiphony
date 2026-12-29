@@ -162,6 +162,7 @@ impl Component for FoundRow {
             .and_then(|source| engine.library().podcast_with_key(&source.key()))
             .ok()
             .flatten()
+            .filter(|podcast| !loaded(engine.library().is_archived(podcast.id)))
             .map(|podcast| podcast.id.0);
         let mark = if busy() {
             CircularLoader::new().size(20.).into_element()

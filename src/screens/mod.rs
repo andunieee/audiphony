@@ -15,5 +15,5 @@ pub use episodes::EpisodesScreen;
 pub use lists::{DownloadsScreen, HistoryScreen, InboxScreen, QueueScreen};
 pub use player::PlayerScreen;
 pub use podcast::PodcastScreen;
-pub use podcasts::PodcastsScreen;
+pub use podcasts::{ArchivedScreen, PodcastsScreen};
 pub use settings::SettingsScreen;

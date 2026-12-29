@@ -53,6 +53,7 @@ impl EpisodeView {
 pub struct PodcastView {
     pub podcast: Podcast,
     pub unseen: usize,
+    pub archived: bool,
 }
 
 impl Library {
@@ -159,6 +160,7 @@ impl Library {
         for episode in self.db.episodes().by_seen(false)? {
             *unseen.entry(episode.podcast).or_default() += 1;
         }
+        let archived = self.archived()?;
         let mut podcasts: Vec<_> = self
             .db
             .podcasts()
@@ -166,11 +168,53 @@ impl Library {
             .into_iter()
             .map(|podcast| PodcastView {
                 unseen: unseen.get(&podcast.id).copied().unwrap_or(0),
+                archived: archived.contains(&podcast.id),
                 podcast,
             })
             .collect();
         podcasts.sort_by_cached_key(|p| p.podcast.title.to_lowercase());
         Ok(podcasts)
+    }
+
+    fn archived(&self) -> Result<HashSet<PodcastId>> {
+        let archivals = self.db.archivals().all()?;
+        Ok(archivals.into_iter().map(|a| a.podcast).collect())
+    }
+
+    pub fn is_archived(&self, id: PodcastId) -> Result<bool> {
+        Ok(!self.db.archivals().by_podcast(id)?.is_empty())
+    }
+
+    /// Hides a podcast and takes its episodes out of the inbox.
+    pub fn archive(&self, id: PodcastId) -> Result<()> {
+        self.db.write(|tx| {
+            if tx.archivals().by_podcast(id)?.is_empty() {
+                tx.archivals().create(|archival| Archival {
+                    id: archival,
+                    podcast: id,
+                })?;
+            }
+            for episode in tx.episodes().by_podcast(id)? {
+                see(tx, episode.id)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Brings an archived podcast back. What came out in between is not news.
+    pub fn restore(&self, id: PodcastId) -> Result<()> {
+        self.db.write(|tx| {
+            for archival in tx.archivals().by_podcast(id)? {
+                tx.archivals().delete(archival.id)?;
+            }
+            if let Some(podcast) = tx.podcasts().get(id)? {
+                tx.podcasts().update(&Podcast {
+                    added_at: now(),
+                    ..podcast
+                })?;
+            }
+            Ok(())
+        })
     }
 
     pub fn set_podcast_speed(&self, id: PodcastId, speed: Option<u16>) -> Result<()> {
@@ -248,7 +292,11 @@ impl Library {
                 return Ok(vec![]);
             };
             let is_folder = podcast.source.is_folder();
-            let arrivals = podcast.arrivals;
+            let arrivals = if tx.archivals().by_podcast(id)?.is_empty() {
+                podcast.arrivals
+            } else {
+                Arrivals::Nowhere
+            };
             // The date of a file does not tell when it got to the folder.
             let since = if is_folder { 0 } else { podcast.added_at };
             tx.podcasts().update(&Podcast {
@@ -337,8 +385,12 @@ impl Library {
         self.view(newest_first(self.db.episodes().by_podcast(id)?))
     }
 
+    /// All but those of archived podcasts.
     pub fn all_episodes(&self) -> Result<Vec<EpisodeView>> {
-        self.view(self.db.episodes().all()?)
+        let archived = self.archived()?;
+        let mut episodes = self.db.episodes().all()?;
+        episodes.retain(|episode| !archived.contains(&episode.podcast));
+        self.view(episodes)
     }
 
     pub fn inbox(&self) -> Result<Vec<EpisodeView>> {
@@ -1014,6 +1066,37 @@ pub(crate) mod tests {
         let episode = library.episode(ids[0]).unwrap().unwrap();
         assert!(episode.played);
         assert_eq!(episode.position_ms, 0);
+    }
+
+    #[test]
+    fn archives_and_restores() {
+        let library = library();
+        let (podcast, ids) = subscribe(&library, &["a"]);
+        let update = |guids: &[&str]| {
+            library
+                .update_podcast(podcast, &feed(guids), Validators::default())
+                .unwrap()
+        };
+        library.change_podcast(podcast, |p| p.added_at = 0).unwrap();
+        update(&["a", "b"]);
+        assert_eq!(library.inbox().unwrap().len(), 1);
+        library.save_progress(ids[0], 5_000, None).unwrap();
+
+        library.archive(podcast).unwrap();
+        library.archive(podcast).unwrap();
+        assert!(library.podcasts().unwrap()[0].archived);
+        assert!(library.inbox().unwrap().is_empty());
+        assert!(library.all_episodes().unwrap().is_empty());
+        assert_eq!(library.episodes_of(podcast).unwrap().len(), 2);
+        assert_eq!(library.history().unwrap().len(), 1);
+        update(&["a", "b", "c"]);
+        assert!(library.inbox().unwrap().is_empty());
+
+        library.restore(podcast).unwrap();
+        assert!(!library.is_archived(podcast).unwrap());
+        assert_eq!(library.all_episodes().unwrap().len(), 3);
+        update(&["a", "b", "c", "d"]);
+        assert!(library.inbox().unwrap().is_empty());
     }
 
     #[test]

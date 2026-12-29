@@ -129,6 +129,8 @@ pub enum Route {
         Inbox,
         #[route("/podcasts", PodcastsScreen)]
         Podcasts,
+        #[route("/podcasts/archived", ArchivedScreen)]
+        Archived,
         #[route("/podcasts/add", AddScreen)]
         Add,
         #[route("/episodes", EpisodesScreen)]
@@ -160,7 +162,9 @@ const TABS: [(Route, &str, fn() -> Bytes); 5] = [
 impl Route {
     fn tab(&self) -> Option<Route> {
         match self {
-            Route::Add | Route::Episodes | Route::Podcast { .. } => Some(Route::Podcasts),
+            Route::Archived | Route::Add | Route::Episodes | Route::Podcast { .. } => {
+                Some(Route::Podcasts)
+            }
             Route::Episode { .. } | Route::Player | Route::Settings => None,
             tab => Some(tab.clone()),
         }

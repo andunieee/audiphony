@@ -241,18 +241,31 @@ impl Engine {
         task.await?
     }
 
+    /// The podcast of a source if it is there, back from the archive, and whether it was archived.
+    async fn known(&self, source: &Source) -> Result<Option<(PodcastId, bool)>> {
+        let Some(podcast) = self.library().podcast_with_key(&source.key())? else {
+            return Ok(None);
+        };
+        let (id, archived) = (podcast.id, self.library().is_archived(podcast.id)?);
+        if archived {
+            self.library().restore(id)?;
+            self.check_again(id).await;
+        }
+        Ok(Some((id, archived)))
+    }
+
     /// Gives the podcast of a source, and whether it was not there before.
     async fn add(&self, source: Source) -> Result<(PodcastId, bool)> {
-        if let Some(podcast) = self.library().podcast_with_key(&source.key())? {
-            return Ok((podcast.id, false));
+        if let Some(known) = self.known(&source).await? {
+            return Ok(known);
         }
         let fetched = source.fetch(&self.0.net, &Validators::default()).await?;
         let Fetched::Feed(feed, validators) = fetched else {
             bail!("The server sent no feed");
         };
         let source = feed.source.clone().unwrap_or(source);
-        if let Some(podcast) = self.library().podcast_with_key(&source.key())? {
-            return Ok((podcast.id, false));
+        if let Some(known) = self.known(&source).await? {
+            return Ok(known);
         }
         let id = self.library().add_podcast(source, &feed, validators)?;
         self.changed();
@@ -309,7 +322,7 @@ impl Engine {
     pub fn export(&self) -> Result<String> {
         let podcasts = self.library().podcasts()?;
         let feeds: Vec<_> = (podcasts.iter())
-            .filter(|view| !view.podcast.source.is_folder())
+            .filter(|view| !view.archived && !view.podcast.source.is_folder())
             .map(|view| (view.podcast.title.as_str(), view.podcast.source.address()))
             .collect();
         Ok(opml::write(
@@ -384,7 +397,24 @@ impl Engine {
         });
     }
 
-    pub fn unsubscribe(&self, id: PodcastId) {
+    pub fn archive(&self, id: PodcastId) {
+        self.change(|library| library.archive(id));
+    }
+
+    pub fn restore(&self, id: PodcastId) {
+        self.change(|library| library.restore(id));
+        let engine = self.clone();
+        self.0.rt.spawn(async move { engine.check_again(id).await });
+    }
+
+    async fn check_again(&self, id: PodcastId) {
+        if let Ok(Some(podcast)) = self.library().podcast(id) {
+            self.refresh_one(podcast).await;
+        }
+    }
+
+    /// Deletes a podcast with all there is of its episodes.
+    pub fn delete_podcast(&self, id: PodcastId) {
         self.change(|library| {
             for view in library.episodes_of(id)? {
                 if view.download.is_some() {
@@ -440,7 +470,7 @@ impl Engine {
                 let mut tasks = JoinSet::new();
                 for view in podcasts {
                     let age = now().saturating_sub(view.podcast.checked_at);
-                    if !is_due(age, view.podcast.source.rest_secs()) {
+                    if view.archived || !is_due(age, view.podcast.source.rest_secs()) {
                         continue;
                     }
                     let (engine, slots) = (self.clone(), slots.clone());

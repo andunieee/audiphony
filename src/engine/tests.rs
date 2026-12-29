@@ -161,7 +161,20 @@ fn subscribes_refreshes_and_downloads() {
     assert_eq!(std::fs::metadata(&file).unwrap().len(), 300_000);
     wait("the log", || engine.library().log().unwrap().len() == 3);
 
-    engine.unsubscribe(id);
+    engine.archive(id);
+    assert!(file.exists());
+    assert!(!engine.export().unwrap().contains(&server.url));
+    server.serve_feed(&["one", "two", "three"]);
+    rt.block_on(engine.refresh_where(|_, _| true));
+    let count = || engine.library().episodes_of(id).unwrap().len();
+    assert_eq!(count(), 2);
+    let feed = format!("{}/feed", server.url);
+    assert_eq!(rt.block_on(engine.subscribe(feed)).unwrap(), id);
+    assert!(!engine.library().is_archived(id).unwrap());
+    assert_eq!(count(), 3);
+
+    engine.delete_podcast(id);
+    assert_eq!(count(), 0);
     assert!(!file.exists());
     assert!(engine.cover(podcast.image.as_deref()).is_none());
     let _ = std::fs::remove_dir_all(dir);

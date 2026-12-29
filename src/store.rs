@@ -145,6 +145,16 @@ pub mod schema {
         pub episode: EpisodeId,
     }
 
+    /// A podcast that is hidden and no longer checked, but keeps its episodes.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Archival {
+        #[id(auto)]
+        pub id: ArchivalId,
+        #[references(Podcast, on_delete = cascade)]
+        pub podcast: PodcastId,
+    }
+
     /// Progress of an episode.
     #[entity]
     #[derive(Clone, Debug, PartialEq)]

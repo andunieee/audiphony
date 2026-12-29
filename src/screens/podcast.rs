@@ -54,6 +54,7 @@ impl Component for PodcastScreen {
         };
         let episodes = loaded(engine.library().episodes_of(id));
         let global = loaded(engine.library().speed());
+        let archived = loaded(engine.library().is_archived(id));
 
         let top = rect()
             .horizontal()
@@ -77,7 +78,10 @@ impl Component for PodcastScreen {
                         13.,
                         colors.dim,
                     ))
-                    .maybe(podcast.checked_at > 0, |el| {
+                    .maybe(archived, |el| {
+                        el.child(line("Archived, not checked for new episodes", 13., ACCENT))
+                    })
+                    .maybe(!archived && podcast.checked_at > 0, |el| {
                         el.child(line(
                             format!(
                                 "Checked {} {}",
@@ -121,7 +125,7 @@ impl Component for PodcastScreen {
                 }
             };
             let (pick, step) = (set.clone(), set);
-            let remove = engine.clone();
+            let (remove, archiver) = (engine.clone(), engine.clone());
             let (boosts, boost) = named(&BOOSTS, &podcast.boost_db);
             let (arrivals, arrival) = named(&ARRIVALS, &podcast.arrivals);
             let (deletions, deletion) = named(&DELETIONS, &podcast.delete_played);
@@ -199,19 +203,41 @@ impl Component for PodcastScreen {
                     .font_size(13.)
                     .span(podcast.source.address())
                     .into_element(),
-                text_button(
-                    if leaving() && podcast.source.is_folder() {
-                        "Really unsubscribe? Its progress goes, the files stay"
-                    } else if leaving() {
-                        "Really unsubscribe? Its progress and downloads go too"
+                rect()
+                    .margin((0., 0., 120., 0.))
+                    .child(if archived {
+                        text_button("Restore from the archive", false, move || {
+                            archiver.restore(id)
+                        })
                     } else {
-                        "Unsubscribe"
+                        text_button("Archive", false, move || {
+                            RouterContext::get().replace(Route::Podcasts);
+                            archiver.archive(id);
+                            archiver.notice("Archived, at the end of your podcasts", false);
+                        })
+                    })
+                    .into_element(),
+                line("Delete", 15., colors.text).into_element(),
+                label()
+                    .font_size(13.)
+                    .color(colors.dim)
+                    .text(if podcast.source.is_folder() {
+                        "Forgets this podcast, its episodes and your progress. The files in the folder stay."
+                    } else {
+                        "Forgets this podcast, its episodes and your progress, and deletes its downloads. Archiving keeps all of that."
+                    })
+                    .into_element(),
+                text_button(
+                    if leaving() {
+                        "Really delete? This cannot be undone"
+                    } else {
+                        "Delete podcast and episodes"
                     },
                     false,
                     move || {
                         if leaving() {
                             RouterContext::get().replace(Route::Podcasts);
-                            remove.unsubscribe(id);
+                            remove.delete_podcast(id);
                         } else {
                             leaving.set(true);
                         }

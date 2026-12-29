@@ -101,6 +101,13 @@ fn shots() {
     std::fs::create_dir_all(&dir).unwrap();
     let id = fill(&Library::open(&dir.join("podmaster.redb")).unwrap()).unwrap();
     let engine = Engine::start(&dir).unwrap();
+    let old = Source::Rss {
+        url: "https://example.com/old".into(),
+    };
+    let old = engine
+        .library()
+        .add_podcast(old, &feed("Long Gone Show", 3), Validators::default());
+    engine.library().archive(old.unwrap()).unwrap();
     let episode = engine.library().episodes_of(id).unwrap()[4].episode.id;
     let out = std::env::var_os("SHOTS_DIR").map_or("target/shots".into(), PathBuf::from);
     std::fs::create_dir_all(&out).unwrap();
@@ -115,6 +122,7 @@ fn shots() {
         ("history", Route::History),
         ("player", Route::Player),
         ("add", Route::Add),
+        ("archived", Route::Archived),
         ("settings", Route::Settings),
     ] {
         for (i, (size, width, height)) in SIZES.into_iter().enumerate() {
