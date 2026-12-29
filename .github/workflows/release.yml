@@ -188,3 +188,43 @@ jobs:
         run: |
           gh release create "$TAG" dist/* --verify-tag \
             --notes "[How to install](https://github.com/$GH_REPO/blob/$TAG/README.md#install)"
+
+  # Zapstore ties the app to its signing certificate with a proof made from the release keystore (packaging/zapstore),
+  # so this needs ZAPSTORE_OWNER_NSEC, an nsec or a bunker:// URL, and the ANDROID_KEYSTORE_* secrets.
+  zapstore:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packaging/zapstore/go.mod
+          cache-dependency-path: packaging/zapstore/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Publish
+        env:
+          SIGN_WITH: ${{ secrets.ZAPSTORE_OWNER_NSEC }}
+          GITHUB_TOKEN: ${{ github.token }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGN_WITH" ] || [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::ZAPSTORE_OWNER_NSEC or ANDROID_KEYSTORE_BASE64 is not set, not publishing to Zapstore"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -di > "$RUNNER_TEMP/release.jks"
+          keytool -importkeystore -noprompt \
+            -srckeystore "$RUNNER_TEMP/release.jks" -srcstorepass "$KEYSTORE_PASSWORD" \
+            -srcalias "${KEY_ALIAS:-podmaster}" -srckeypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+            -destkeystore "$RUNNER_TEMP/release.p12" -deststoretype PKCS12 \
+            -deststorepass "$KEYSTORE_PASSWORD" -destkeypass "$KEYSTORE_PASSWORD"
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.p12" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          (cd packaging/zapstore && go build -o "$RUNNER_TEMP/zapstore" .)
+          "$RUNNER_TEMP/zapstore"

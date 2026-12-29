@@ -56,7 +56,8 @@ Android needs a JDK 21, `cargo-ndk`, the SDK platform 36.1 and the NDK 28.2.
 
 `.github/workflows/release.yml` builds every package, with the scripts in `packaging/`, and releases them when a `v*` tag
 is pushed; the tag is the version. The `.apk` is signed with the secrets `ANDROID_KEYSTORE_BASE64`,
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. With those and `ZAPSTORE_OWNER_NSEC`, releases also go to
+[Zapstore](https://zapstore.dev), listed as `zapstore.yaml` says.
 
 The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from it.
 
