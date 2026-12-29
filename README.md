@@ -12,6 +12,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 ## Features
 
 - RSS and [nostr](https://nips.nostr.com/f4.md) podcasts, and YouTube channels and playlists
+- Folders of audio files as podcasts, played in place
 - Search by name on Apple Podcasts, fyyd and nostr, or add by address
 - Streaming, and downloads that resume
 - Inbox, queue, favorites and history
@@ -72,6 +73,8 @@ The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from
   - `youtube.rs`: channels and playlists, with [yt-dlp](https://github.com/yt-dlp/yt-dlp). On the desktop it has to
     be installed; the Android app carries it and updates it daily. Audio addresses expire, so an episode keeps that
     of its page (`Audio.is_page`), looked up when it is played or downloaded.
+  - `folder.rs`: a folder of audio files, with their tags read by [lofty](https://crates.io/crates/lofty). Episodes
+    whose files are gone go too, unless no file is left, as when a drive is not mounted.
   - A new kind of source needs a `Source` variant, its module, and arms in `feed/mod.rs`.
 - `src/engine.rs`: subscribing, refreshing, covers and downloads.
 - `src/system.rs`: links, sharing and file dialogs.

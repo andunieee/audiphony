@@ -17,6 +17,11 @@ pub mod schema {
         YouTube {
             path: String,
         },
+        /// Audio files in a folder: its path, or its address on Android.
+        #[appended]
+        Folder {
+            place: String,
+        },
     }
 
     /// Where new episodes go.
@@ -81,7 +86,7 @@ pub mod schema {
         pub id: EpisodeId,
         #[references(Podcast, on_delete = cascade)]
         pub podcast: PodcastId,
-        /// RSS guid, nostr event id or YouTube video id.
+        /// RSS guid, nostr event id, YouTube video id or file name.
         pub guid: String,
         pub title: String,
         pub audio: Vec<Audio>,

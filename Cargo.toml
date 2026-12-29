@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 freya = { version = "0.6.0-alpha.5", features = ["router", "icons-lucide", "engine"] }
 freya-winit = "0.6.0-alpha.5"
+lofty = "0.26"
 orangedb = "0.4.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "process"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "gzip", "stream"] }

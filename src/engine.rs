@@ -21,7 +21,7 @@ use tokio::{
 use crate::{
     USER_AGENT,
     feed::{
-        Fetched, Net, Validators, opml, parse_chapters,
+        Fetched, Net, Validators, folder, opml, parse_chapters,
         search::{self, Found},
     },
     library::{Library, now},
@@ -227,9 +227,13 @@ impl Engine {
     }
 
     pub async fn subscribe(&self, input: String) -> Result<PodcastId> {
+        self.subscribe_to(Source::parse(&input)?).await
+    }
+
+    pub async fn subscribe_to(&self, source: Source) -> Result<PodcastId> {
         let engine = self.clone();
         let task = self.0.rt.spawn(async move {
-            let (id, _) = engine.add(&input).await?;
+            let (id, _) = engine.add(source).await?;
             let covers = engine.clone();
             tokio::spawn(async move { covers.fetch_covers().await });
             Ok(id)
@@ -237,9 +241,8 @@ impl Engine {
         task.await?
     }
 
-    /// Gives the podcast at an address, and whether it was not there before.
-    async fn add(&self, input: &str) -> Result<(PodcastId, bool)> {
-        let source = Source::parse(input)?;
+    /// Gives the podcast of a source, and whether it was not there before.
+    async fn add(&self, source: Source) -> Result<(PodcastId, bool)> {
         if let Some(podcast) = self.library().podcast_with_key(&source.key())? {
             return Ok((podcast.id, false));
         }
@@ -274,7 +277,10 @@ impl Engine {
                 let (engine, slots) = (engine.clone(), slots.clone());
                 tasks.spawn(async move {
                     let _slot = slots.acquire_owned().await;
-                    let result = engine.add(&url).await;
+                    let result = match Source::parse(&url) {
+                        Ok(source) => engine.add(source).await,
+                        Err(e) => Err(e),
+                    };
                     if let Err(e) = &result {
                         engine.log(LogKind::Feed, url, format!("{e:#}"), false);
                     }
@@ -303,6 +309,7 @@ impl Engine {
     pub fn export(&self) -> Result<String> {
         let podcasts = self.library().podcasts()?;
         let feeds: Vec<_> = (podcasts.iter())
+            .filter(|view| !view.podcast.source.is_folder())
             .map(|view| (view.podcast.title.as_str(), view.podcast.source.address()))
             .collect();
         Ok(opml::write(
@@ -487,7 +494,14 @@ impl Engine {
                 Ok(vec![])
             }
             Fetched::Feed(feed, validators) => {
-                self.library().update_podcast(podcast.id, &feed, validators)
+                let new = self
+                    .library()
+                    .update_podcast(podcast.id, &feed, validators)?;
+                if podcast.source.is_folder() {
+                    // What plays can be of a file that is gone.
+                    self.0.player.send(Command::Reload);
+                }
+                Ok(new)
             }
         }
     }
@@ -500,11 +514,19 @@ impl Engine {
         let Ok(podcasts) = self.library().podcasts() else {
             return;
         };
-        for url in podcasts.into_iter().filter_map(|p| p.podcast.image) {
+        for podcast in podcasts.into_iter().map(|view| view.podcast) {
+            let Some(url) = podcast.image else {
+                continue;
+            };
             if existing_cover(&self.0.covers, &url).is_some() {
                 continue;
             }
-            match self.fetch_cover(&self.0.covers, &url).await {
+            let fetched = if podcast.source.is_folder() {
+                self.keep_picture(&url).await
+            } else {
+                self.fetch_cover(&self.0.covers, &url).await
+            };
+            match fetched {
                 Ok(()) => self.changed(),
                 Err(e) => log::warn!("no cover from {url}: {e:#}"),
             }
@@ -521,14 +543,14 @@ impl Engine {
             }
         }
         let path = cover_path(dir, url);
+        tokio::task::spawn_blocking(move || save_cover(&bytes, &path)).await?
+    }
+
+    /// Keeps a cover found in a folder of the user's.
+    async fn keep_picture(&self, place: &str) -> Result<()> {
+        let (place, path) = (place.to_owned(), cover_path(&self.0.covers, place));
         tokio::task::spawn_blocking(move || {
-            let image = image::load_from_memory(&bytes)?
-                .thumbnail(COVER_SIZE, COVER_SIZE)
-                .into_rgb8();
-            let part = path.with_extension("part");
-            image.save_with_format(&part, image::ImageFormat::Jpeg)?;
-            std::fs::rename(part, path)?;
-            Ok(())
+            save_cover(&folder::picture(&place, MAX_COVER_BYTES)?, &path)
         })
         .await?
     }
@@ -813,6 +835,16 @@ fn cover_path(covers: &Path, url: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     url.hash(&mut hasher);
     covers.join(format!("{:016x}.jpg", hasher.finish()))
+}
+
+fn save_cover(bytes: &[u8], path: &Path) -> Result<()> {
+    let image = image::load_from_memory(bytes)?
+        .thumbnail(COVER_SIZE, COVER_SIZE)
+        .into_rgb8();
+    let part = path.with_extension("part");
+    image.save_with_format(&part, image::ImageFormat::Jpeg)?;
+    std::fs::rename(part, path)?;
+    Ok(())
 }
 
 fn existing_cover(covers: &Path, url: &str) -> Option<PathBuf> {

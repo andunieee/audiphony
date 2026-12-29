@@ -200,7 +200,9 @@ impl Component for PodcastScreen {
                     .span(podcast.source.address())
                     .into_element(),
                 text_button(
-                    if leaving() {
+                    if leaving() && podcast.source.is_folder() {
+                        "Really unsubscribe? Its progress goes, the files stay"
+                    } else if leaving() {
                         "Really unsubscribe? Its progress and downloads go too"
                     } else {
                         "Unsubscribe"

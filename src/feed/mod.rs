@@ -1,3 +1,4 @@
+pub mod folder;
 mod nostr;
 pub mod opml;
 mod rss;
@@ -119,6 +120,7 @@ impl Source {
             Source::Rss { url } => format!("rss:{url}"),
             Source::Nostr { pubkey, .. } => format!("nostr:{pubkey}"),
             Source::YouTube { path } => format!("youtube:{path}"),
+            Source::Folder { place } => format!("folder:{place}"),
         }
     }
 
@@ -135,6 +137,7 @@ impl Source {
             Source::Rss { url } => url.clone(),
             Source::Nostr { pubkey, relays } => nostr::address(pubkey, relays),
             Source::YouTube { path } => youtube::address(path),
+            Source::Folder { place } => place.clone(),
         }
     }
 
@@ -143,6 +146,7 @@ impl Source {
             Source::Rss { url } => rss::fetch(&net.http, url, known).await,
             Source::Nostr { pubkey, relays } => net.nostr.fetch(pubkey, relays, known).await,
             Source::YouTube { path } => net.youtube.fetch(path, known).await,
+            Source::Folder { place } => folder::fetch(place, known).await,
         }
     }
 }

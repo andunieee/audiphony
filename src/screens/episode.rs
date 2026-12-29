@@ -70,7 +70,9 @@ impl Component for EpisodeScreen {
             .spacing(8.)
             .child(PlayButton { id })
             .child(QueueButton { view: view.clone() })
-            .child(DownloadButton { view: view.clone() })
+            .maybe(!view.is_local(), |el| {
+                el.child(DownloadButton { view: view.clone() })
+            })
             .child(icon_button(
                 lucide::star(),
                 if favorite { ACCENT } else { colors.dim },
@@ -139,7 +141,9 @@ impl Component for EpisodeScreen {
 /// The page of the episode, and a way to pass it on.
 fn links(engine: &Engine, view: &EpisodeView) -> Rect {
     let page = view.episode.link.clone();
-    let shared = (page.clone()).or_else(|| view.episode.audio.first().map(|a| a.url.clone()));
+    let shared = (page.clone())
+        .or_else(|| view.episode.audio.first().map(|a| a.url.clone()))
+        .filter(|_| !view.is_local());
     let (engine, title) = (engine.clone(), view.episode.title.clone());
     rect()
         .horizontal()

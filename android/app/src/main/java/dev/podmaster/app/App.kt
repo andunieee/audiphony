@@ -1,6 +1,9 @@
 package dev.podmaster.app
 
 import android.app.Application
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.util.Log
 import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
@@ -15,6 +18,43 @@ class App : Application() {
         super.onCreate()
         System.loadLibrary("podmaster")
         nativeInstall()
+    }
+
+    /** Called from Rust, as is [openDocument]. */
+    fun listFolder(address: String): String {
+        val folder = Uri.parse(address)
+        val id = DocumentsContract.getTreeDocumentId(folder)
+        val lines = query(DocumentsContract.buildDocumentUriUsingTree(folder, id)).map { it.name } +
+            query(DocumentsContract.buildChildDocumentsUriUsingTree(folder, id))
+                .filter { it.mime != Document.MIME_TYPE_DIR }
+                .map {
+                    val file = DocumentsContract.buildDocumentUriUsingTree(folder, it.id)
+                    "$file\t${it.modified}\t${it.size}\t${it.name}"
+                }
+        return lines.joinToString("\n")
+    }
+
+    fun openDocument(address: String): Int =
+        contentResolver.openFileDescriptor(Uri.parse(address), "r")!!.detachFd()
+
+    private class Entry(val id: String, val name: String, val mime: String?, val modified: Long, val size: Long)
+
+    private fun query(uri: Uri): List<Entry> {
+        val columns = arrayOf(
+            Document.COLUMN_DOCUMENT_ID,
+            Document.COLUMN_DISPLAY_NAME,
+            Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_LAST_MODIFIED,
+            Document.COLUMN_SIZE,
+        )
+        return contentResolver.query(uri, columns, null, null, null)!!.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(1).orEmpty().replace(Regex("[\\r\\n\\t]"), " ")
+                    add(Entry(cursor.getString(0), name, cursor.getString(2), cursor.getLong(3), cursor.getLong(4)))
+                }
+            }
+        }
     }
 
     /**

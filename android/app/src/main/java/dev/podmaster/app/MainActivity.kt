@@ -24,6 +24,7 @@ import kotlin.concurrent.thread
 
 private const val PICK_FILE = 1
 private const val SAVE_FILE = 2
+private const val PICK_FOLDER = 3
 private const val MAX_FILE_BYTES = 16 * 1024 * 1024
 
 /** The `player*` methods and [leave] are called from Rust. */
@@ -175,6 +176,10 @@ class MainActivity : NativeActivity() {
         ask(PICK_FILE, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
     }
 
+    fun pickFolder() = runOnUiThread {
+        ask(PICK_FOLDER, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+    }
+
     fun saveFile(name: String, text: String) = runOnUiThread {
         saving = text
         ask(
@@ -203,11 +208,21 @@ class MainActivity : NativeActivity() {
         // The file can come from the network.
         thread {
             try {
-                nativeFileDone(true, if (requestCode == SAVE_FILE) write(uri, text) else read(uri))
+                val answer = when (requestCode) {
+                    SAVE_FILE -> write(uri, text)
+                    PICK_FOLDER -> keep(uri)
+                    else -> read(uri)
+                }
+                nativeFileDone(true, answer)
             } catch (e: Exception) {
                 nativeFileDone(false, e.message ?: "Android could not open the file")
             }
         }
+    }
+
+    private fun keep(folder: Uri): String {
+        contentResolver.takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return folder.toString()
     }
 
     private fun write(uri: Uri, text: String): String {

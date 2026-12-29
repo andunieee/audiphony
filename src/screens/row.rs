@@ -190,12 +190,14 @@ impl Component for Buttons {
                 .into_element(),
             );
         }
-        buttons.push(
-            DownloadButton {
-                view: self.view.clone(),
-            }
-            .into_element(),
-        );
+        if !self.view.is_local() {
+            buttons.push(
+                DownloadButton {
+                    view: self.view.clone(),
+                }
+                .into_element(),
+            );
+        }
         if self.kind == ListKind::Downloads {
             buttons.push(act(lucide::trash_2(), |engine, id| {
                 engine.remove_download(id)

@@ -293,6 +293,8 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         try {
             if (track.source.startsWith("http")) {
                 new.setDataSource(this, Uri.parse(track.source), mapOf("User-Agent" to "Podmaster/0.1"))
+            } else if (track.source.startsWith("content://")) {
+                new.setDataSource(this, Uri.parse(track.source))
             } else {
                 new.setDataSource(track.source)
             }

@@ -392,3 +392,51 @@ fn plays_and_downloads_videos() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn follows_a_folder() {
+    let (dir, folder) = (temp_dir("folder-engine"), temp_dir("folder-files"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str| std::fs::write(folder.join(name), "x").unwrap();
+    write("one.mp3");
+    write("two.mp3");
+    image::RgbImage::new(900, 900)
+        .save(folder.join("cover.png"))
+        .unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let place = folder.to_str().unwrap().to_owned();
+    let id = rt
+        .block_on(engine.subscribe_to(Source::Folder { place }))
+        .unwrap();
+    let podcast = || engine.library().podcast(id).unwrap().unwrap();
+    let guids = || {
+        let episodes = engine.library().episodes_of(id).unwrap();
+        let mut guids: Vec<_> = episodes.into_iter().map(|v| v.episode.guid).collect();
+        guids.sort();
+        guids
+    };
+    wait("the cover", || {
+        engine.cover(podcast().image.as_deref()).is_some()
+    });
+    assert!(engine.library().inbox().unwrap().is_empty());
+    assert!(engine.library().episodes_of(id).unwrap()[0].is_local());
+    assert!(!engine.export().unwrap().contains("folder-files"));
+
+    write("three.mp3");
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("three.mp3"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000))
+        .unwrap();
+    std::fs::remove_file(folder.join("one.mp3")).unwrap();
+    rt.block_on(engine.refresh_one(podcast()));
+    assert_eq!(guids(), ["three.mp3", "two.mp3"]);
+    assert_eq!(engine.library().inbox().unwrap().len(), 1);
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    rt.block_on(engine.refresh_one(podcast()));
+    assert!(podcast().error.is_some());
+    assert_eq!(guids().len(), 2);
+}

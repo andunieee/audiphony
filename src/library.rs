@@ -41,6 +41,14 @@ pub struct EpisodeView {
     pub download: Option<Download>,
 }
 
+impl EpisodeView {
+    /// Whether it is a file in a folder of the user's, with nothing to download.
+    pub fn is_local(&self) -> bool {
+        let mut audio = self.episode.audio.iter();
+        audio.all(|audio| !audio.url.starts_with("http"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PodcastView {
     pub podcast: Podcast,
@@ -239,7 +247,10 @@ impl Library {
             let Some(podcast) = tx.podcasts().get(id)? else {
                 return Ok(vec![]);
             };
-            let (arrivals, added_at) = (podcast.arrivals, podcast.added_at);
+            let is_folder = podcast.source.is_folder();
+            let arrivals = podcast.arrivals;
+            // The date of a file does not tell when it got to the folder.
+            let since = if is_folder { 0 } else { podcast.added_at };
             tx.podcasts().update(&Podcast {
                 title: feed.title.clone(),
                 author: feed.author.clone(),
@@ -252,7 +263,16 @@ impl Library {
                 last_modified: validators.last_modified,
                 ..podcast
             })?;
-            merge_episodes(tx, id, feed, Some((arrivals, added_at)))
+            let added = merge_episodes(tx, id, feed, Some((arrivals, since)))?;
+            if is_folder {
+                let here: HashSet<_> = feed.episodes.iter().map(|e| e.guid.as_str()).collect();
+                for episode in tx.episodes().by_podcast(id)? {
+                    if !here.contains(episode.guid.as_str()) {
+                        tx.episodes().delete(episode.id)?;
+                    }
+                }
+            }
+            Ok(added)
         })
     }
 

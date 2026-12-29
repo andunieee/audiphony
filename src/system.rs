@@ -13,7 +13,7 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub use platform::{pick_text, save_text, share};
+pub use platform::{pick_folder, pick_text, save_text, share};
 
 #[cfg(not(target_os = "android"))]
 mod platform {
@@ -41,6 +41,16 @@ mod platform {
             .pick_file()
             .await?;
         Some(Ok(String::from_utf8_lossy(&file.read().await).into_owned()))
+    }
+
+    /// None if the user picks no folder.
+    pub async fn pick_folder() -> Option<Result<String>> {
+        let folder = rfd::AsyncFileDialog::new()
+            .set_title("Choose a folder of audio files")
+            .pick_folder()
+            .await?;
+        let path = folder.path().to_str().map(str::to_owned);
+        Some(path.ok_or_else(|| anyhow::anyhow!("The name of that folder is not valid text")))
     }
 
     pub async fn save_text(name: &str, text: String) -> Option<Result<()>> {
@@ -102,6 +112,13 @@ mod platform {
     pub async fn pick_text() -> Option<Result<String>> {
         let answer = wait();
         crate::android::call_activity(jni_str!("pickFile"));
+        Some(answer.await.ok()??.map_err(anyhow::Error::msg))
+    }
+
+    /// None if the user picks no folder.
+    pub async fn pick_folder() -> Option<Result<String>> {
+        let answer = wait();
+        crate::android::call_activity(jni_str!("pickFolder"));
         Some(answer.await.ok()??.map_err(anyhow::Error::msg))
     }
 

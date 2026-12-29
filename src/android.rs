@@ -109,28 +109,63 @@ pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeSetDark(
     });
 }
 
-/// Runs `yt-dlp`, unpacked and up to date.
-pub fn yt_dlp() -> Option<std::process::Command> {
+fn with_app<T>(
+    call: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
+) -> Option<T> {
     let app = JAVA_APP.get()?;
     let vm = JavaVM::singleton().ok()?;
-    let dirs = vm.attach_current_thread(|env| {
-        let dirs = env
-            .call_method(
-                app,
-                jni_str!("prepareYtDlp"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )
-            .and_then(|dirs| env.cast_local::<JString>(dirs.l()?)?.try_to_string(env));
-        if dirs.is_err() {
+    let result = vm.attach_current_thread(|env| {
+        let result = call(env, app);
+        if result.is_err() {
             env.exception_describe();
             env.exception_clear();
         }
-        dirs
+        result
     });
-    let dirs = dirs
-        .inspect_err(|e: &jni::errors::Error| log::error!("preparing yt-dlp: {e}"))
-        .ok()?;
+    result
+        .inspect_err(|e: &jni::errors::Error| log::error!("calling the app: {e}"))
+        .ok()
+}
+
+/// The name of a folder, then a line of `address\tmodified ms\tsize\tname` for each file.
+pub fn list_folder(folder: &str) -> Option<String> {
+    with_app(|env, app| {
+        let folder = env.new_string(folder)?;
+        let listing = env.call_method(
+            app,
+            jni_str!("listFolder"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[(&folder).into()],
+        )?;
+        env.cast_local::<JString>(listing.l()?)?.try_to_string(env)
+    })
+}
+
+pub fn open_document(address: &str) -> Option<std::fs::File> {
+    let descriptor = with_app(|env, app| {
+        let address = env.new_string(address)?;
+        env.call_method(
+            app,
+            jni_str!("openDocument"),
+            jni_sig!("(Ljava/lang/String;)I"),
+            &[(&address).into()],
+        )?
+        .i()
+    })?;
+    Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(descriptor) })
+}
+
+/// Runs `yt-dlp`, unpacked and up to date.
+pub fn yt_dlp() -> Option<std::process::Command> {
+    let dirs = with_app(|env, app| {
+        let dirs = env.call_method(
+            app,
+            jni_str!("prepareYtDlp"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?;
+        env.cast_local::<JString>(dirs.l()?)?.try_to_string(env)
+    })?;
     let mut dirs = dirs.lines();
     let (programs, files, cache) = (dirs.next()?, dirs.next()?, dirs.next()?);
     let python = format!("{files}/packages/python/usr");

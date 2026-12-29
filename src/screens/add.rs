@@ -4,6 +4,7 @@ use crate::{
     app::{Route, open},
     feed::{is_address, search::Found},
     store::Source,
+    system,
     ui::*,
 };
 
@@ -45,6 +46,29 @@ impl Component for AddScreen {
                 busy.set(false);
             });
         };
+        let folders = use_engine();
+        let pick_folder = move || {
+            if *busy.peek() {
+                return;
+            }
+            error.set(None);
+            let engine = folders.clone();
+            spawn(async move {
+                let added = match system::pick_folder().await {
+                    Some(Ok(place)) => {
+                        busy.set(true);
+                        engine.subscribe_to(Source::Folder { place }).await
+                    }
+                    Some(Err(e)) => Err(e),
+                    None => return,
+                };
+                match added {
+                    Ok(id) => RouterContext::get().replace(Route::Podcast { id: id.0 }),
+                    Err(e) => error.set(Some(format!("{e:#}"))),
+                }
+                busy.set(false);
+            });
+        };
         let mut on_submit = submit.clone();
         let button = if is_address(&input.read()) {
             "Subscribe"
@@ -56,7 +80,7 @@ impl Component for AddScreen {
             label()
                 .font_size(14.)
                 .color(colors.dim)
-                .text("Search Apple Podcasts, fyyd and nostr, or paste an RSS feed, an npub, or a YouTube channel or playlist.")
+                .text("Search Apple Podcasts, fyyd and nostr, or paste an RSS feed, an npub, or a YouTube channel or playlist. A folder of audio files on this device can be a podcast too.")
                 .into_element(),
             Input::new(input)
                 .placeholder("Name or https://example.com/feed.xml")
@@ -77,6 +101,7 @@ impl Component for AddScreen {
                         }
                     });
                 }))
+                .child(text_button("Folder", false, pick_folder))
                 .maybe(busy(), |el| el.child(CircularLoader::new().size(22.)))
                 .into_element(),
         ];
