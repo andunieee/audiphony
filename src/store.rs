@@ -1,49 +1,7 @@
 pub use schema::*;
 
-pub mod v1;
-
 #[orangedb::schema]
 pub mod schema {
-    use super::v1;
-
-    #[migrate]
-    fn podcast_from_v1(old: v1::Podcast) -> orangedb::Result<Podcast> {
-        Ok(Podcast {
-            id: PodcastId(old.id.0),
-            key: old.key,
-            source: match old.source {
-                v1::Source::Rss { url } => Source::Rss { url },
-                v1::Source::Nostr { pubkey, relays } => Source::Nostr { pubkey, relays },
-            },
-            title: old.title,
-            author: old.author,
-            description: old.description,
-            website: old.website,
-            image: old.image,
-            speed: old.speed,
-            boost_db: 0,
-            arrivals: Arrivals::Inbox,
-            delete_played: None,
-            sort: Sort::Newest,
-            added_at: old.added_at,
-            checked_at: old.checked_at,
-            error: old.error,
-            // Fetched whole once more, for the chapters.
-            etag: None,
-            last_modified: None,
-        })
-    }
-
-    #[migrate]
-    fn setting_from_v1(old: v1::Setting) -> orangedb::Result<Setting> {
-        Ok(Setting {
-            id: SettingId(old.id.0),
-            speed: old.speed,
-            current: old.current.map(|id| EpisodeId(id.0)),
-            ..Setting::default()
-        })
-    }
-
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Source {
@@ -54,6 +12,10 @@ pub mod schema {
         Nostr {
             pubkey: String,
             relays: Vec<String>,
+        },
+        /// What comes after `youtube.com/`.
+        YouTube {
+            path: String,
         },
     }
 
@@ -107,6 +69,8 @@ pub mod schema {
     pub struct Audio {
         pub url: String,
         pub mime: Option<String>,
+        /// `url` is a page to look the audio up in, each time.
+        pub is_page: bool,
     }
 
     #[entity]
@@ -117,7 +81,7 @@ pub mod schema {
         pub id: EpisodeId,
         #[references(Podcast, on_delete = cascade)]
         pub podcast: PodcastId,
-        /// RSS guid or nostr event id.
+        /// RSS guid, nostr event id or YouTube video id.
         pub guid: String,
         pub title: String,
         pub audio: Vec<Audio>,

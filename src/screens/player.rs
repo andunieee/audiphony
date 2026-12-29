@@ -55,7 +55,7 @@ impl Component for PlayerScreen {
                 rect()
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| open(Route::Podcast { id: podcast.0 }))
-                    .child(line(now.podcast_title.clone(), 15., colors.dim)),
+                    .child(line(player.subtitle(), 15., colors.dim)),
             )
             .map(player.error.clone(), |el, error| {
                 el.child(label().font_size(14.).color(colors.error).text(error))

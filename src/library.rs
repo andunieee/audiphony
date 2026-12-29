@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use orangedb::Error;
 
 use crate::{
-    feed::{Feed, FeedChapters, Validators},
+    feed::{Feed, FeedChapters, Validators, youtube::Found},
     store::*,
 };
 
@@ -403,6 +403,31 @@ impl Library {
         })
     }
 
+    /// Takes in what only looking a video up tells.
+    pub fn set_found(&self, id: EpisodeId, found: &Found) -> Result<()> {
+        self.db.write(|tx| {
+            let Some(episode) = tx.episodes().get(id)? else {
+                return Ok(());
+            };
+            tx.episodes().update(&Episode {
+                published: found.published.unwrap_or(episode.published),
+                ..episode
+            })?;
+            if let Some(note) = tx.notes().by_episode(id)?.pop() {
+                tx.notes().update(&Note {
+                    format: NotesFormat::Html,
+                    text: found.notes.clone(),
+                    ..note
+                })?;
+            }
+            if !found.chapters.is_empty() {
+                let chapters = FeedChapters::Here(found.chapters.clone());
+                merge_chapters(tx, id, Some(&chapters))?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn queue_ids(&self) -> Result<Vec<EpisodeId>> {
         let items = self.db.queue_items().range_by_position(..)?;
         Ok(items.into_iter().map(|item| item.episode).collect())
@@ -710,7 +735,10 @@ fn merge_episodes(
         };
         let id = match old {
             Some(old) => {
-                let new = episode(old.id, old.seen);
+                let mut new = episode(old.id, old.seen);
+                if item.is_outline && old.published > 0 {
+                    new.published = old.published;
+                }
                 if new != *old {
                     tx.episodes().update(&new)?;
                 }
@@ -727,6 +755,9 @@ fn merge_episodes(
                 id
             }
         };
+        if item.is_outline && old.is_some() {
+            continue;
+        }
         merge_chapters(tx, id, item.chapters.as_ref())?;
         match tx.notes().by_episode(id)?.pop() {
             Some(old) if old.text == item.notes && old.format == item.notes_format => {}
@@ -815,6 +846,7 @@ pub(crate) mod tests {
                     audio: vec![Audio {
                         url: format!("https://a.com/{guid}.mp3"),
                         mime: None,
+                        is_page: false,
                     }],
                     image: None,
                     link: None,
@@ -823,8 +855,10 @@ pub(crate) mod tests {
                     published: 100 + i as u64,
                     notes: format!("notes {guid}"),
                     notes_format: NotesFormat::Html,
+                    is_outline: false,
                 })
                 .collect(),
+            source: None,
         }
     }
 
@@ -968,6 +1002,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn outlines_leave_what_was_found() {
+        let library = library();
+        let mut outline = feed(&["a"]);
+        outline.episodes[0].is_outline = true;
+        outline.episodes[0].published = 500;
+        let podcast = library
+            .add_podcast(source(), &outline, Validators::default())
+            .unwrap();
+        let id = library.episodes_of(podcast).unwrap()[0].episode.id;
+        let found = Found {
+            url: "https://a.com".into(),
+            published: Some(512),
+            notes: "All of them".into(),
+            chapters: vec![Chapter {
+                start_ms: 0,
+                title: "Intro".into(),
+            }],
+        };
+        library.set_found(id, &found).unwrap();
+        outline.episodes[0].published = 400;
+        outline.episodes[0].title = "New title".into();
+        library
+            .update_podcast(podcast, &outline, Validators::default())
+            .unwrap();
+        let episode = library.episode(id).unwrap().unwrap().episode;
+        assert_eq!((episode.published, &*episode.title), (512, "New title"));
+        assert_eq!(library.note(id).unwrap().unwrap().text, "All of them");
+        assert_eq!(library.chapters(id).unwrap().unwrap().chapters.len(), 1);
+    }
+
+    #[test]
     fn moves_to_the_ends_of_the_queue() {
         let library = library();
         let (_, ids) = subscribe(&library, &["a", "b", "c"]);
@@ -1075,66 +1140,5 @@ pub(crate) mod tests {
         assert_eq!(new, [later.episodes[1].title.clone()]);
         assert_eq!(library.inbox().unwrap().len(), 1);
         assert_eq!(library.episodes_of(id).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn opens_a_first_version_database() {
-        use crate::store::v1;
-
-        let path = std::env::temp_dir().join(format!("podmaster-v1-{}.redb", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let old = v1::Db::open(&path).unwrap();
-        let podcast = old
-            .podcasts()
-            .create(|id| v1::Podcast {
-                id,
-                key: "rss:https://a.com/feed".into(),
-                source: v1::Source::Rss {
-                    url: "https://a.com/feed".into(),
-                },
-                title: "Show".into(),
-                author: None,
-                description: String::new(),
-                website: None,
-                image: None,
-                speed: Some(120),
-                added_at: 1,
-                checked_at: 2,
-                error: None,
-                etag: Some("tag".into()),
-                last_modified: None,
-            })
-            .unwrap();
-        let episode = old
-            .episodes()
-            .create(|id| v1::Episode {
-                id,
-                podcast: podcast.id,
-                guid: "a".into(),
-                title: "A".into(),
-                audio: vec![],
-                image: None,
-                link: None,
-                duration_ms: None,
-                published: 5,
-                seen: true,
-            })
-            .unwrap();
-        old.settings()
-            .insert(&v1::Setting {
-                id: v1::SettingId(0),
-                speed: 150,
-                current: Some(episode.id),
-            })
-            .unwrap();
-        drop(old);
-        let library = Library::open(&path).unwrap();
-        let settings = library.settings().unwrap();
-        assert_eq!((settings.speed, settings.forward_secs), (150, 30));
-        assert_eq!(settings.current.map(|id| id.0), Some(episode.id.0));
-        let podcast = library.podcasts().unwrap().remove(0).podcast;
-        assert_eq!((podcast.speed, podcast.etag), (Some(120), None));
-        assert_eq!(library.episodes_of(podcast.id).unwrap().len(), 1);
-        std::fs::remove_file(path).unwrap();
     }
 }

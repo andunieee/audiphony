@@ -1,0 +1,169 @@
+//! With a script in the place of `yt-dlp`.
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+use super::*;
+
+/// Says what is in `answer` and `errors` next to it, and keeps what it was asked in `asked`.
+pub fn fake(dir: &Path) -> YouTube {
+    std::fs::create_dir_all(dir).unwrap();
+    let script = dir.join("yt-dlp");
+    let body =
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$@\" >> asked\ncat errors >&2\ncat answer\n";
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+    say(dir, "", "");
+    YouTube::with(script.to_string_lossy().into_owned())
+}
+
+pub fn say(dir: &Path, answer: &str, errors: &str) {
+    std::fs::write(dir.join("answer"), answer).unwrap();
+    std::fs::write(dir.join("errors"), errors).unwrap();
+}
+
+/// A channel with these videos, as `yt-dlp` lists it.
+pub fn channel(videos: &[(&str, u64)]) -> String {
+    let entries: Vec<_> = videos
+        .iter()
+        .map(|(id, at)| {
+            serde_json::json!({"id": id, "title": format!("Video {id}"), "duration": 90,
+                "timestamp": at, "live_status": null, "availability": null})
+        })
+        .collect();
+    let channel = serde_json::json!({
+        "id": "UCabc", "channel_id": "UCabc", "channel": "Show", "title": "Show - Videos",
+        "description": "One <b>\ntwo", "entries": entries, "thumbnails": [
+            {"url": "https://a.com/banner", "width": 2000, "height": 300},
+            {"url": "https://a.com/small", "width": 90, "height": 90},
+            {"url": "https://a.com/avatar", "width": 900, "height": 900},
+            {"url": "https://a.com/unknown", "id": "avatar_uncropped"}]});
+    format!("{channel}\nnull\n")
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("podmaster-youtube-{name}-{}", std::process::id()))
+}
+
+#[tokio::test]
+async fn lists_channels() {
+    let dir = temp_dir("lists");
+    let youtube = fake(&dir);
+    let no_streams = "ERROR: [youtube:tab] @show: This channel does not have a streams tab\n";
+    say(
+        &dir,
+        &channel(&[("b", 20), ("a", 10), ("b", 20)]),
+        no_streams,
+    );
+    let first = youtube.fetch("@show", &Validators::default()).await;
+    let Fetched::Feed(feed, known) = first.unwrap() else {
+        panic!("no feed")
+    };
+    assert_eq!((feed.title.as_str(), feed.author), ("Show", None));
+    assert_eq!(crate::fmt::html_to_text(&feed.description), "One <b>\ntwo");
+    assert_eq!(feed.image.as_deref(), Some("https://a.com/avatar"));
+    assert_eq!(feed.source, Some(source("channel/UCabc".into())));
+    let guids: Vec<_> = feed.episodes.iter().map(|e| e.guid.as_str()).collect();
+    assert_eq!(guids, ["b", "a"]);
+    let one = &feed.episodes[0];
+    assert_eq!((one.duration_ms, one.published), (Some(90_000), 20));
+    assert_eq!(one.audio[0].url, "https://www.youtube.com/watch?v=b");
+    assert!(one.audio[0].is_page);
+
+    youtube.fetch("channel/UCabc", &known).await.unwrap();
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    let asked: Vec<_> = asked.lines().collect();
+    assert!(asked[0].contains("--playlist-end=200 "));
+    assert!(asked[0].ends_with(
+        "-- https://www.youtube.com/@show/videos https://www.youtube.com/@show/streams"
+    ));
+    assert!(asked[1].contains("--playlist-end=30 "));
+
+    say(&dir, "null\n", no_streams);
+    let error = youtube
+        .fetch("@show", &known)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "YouTube: This channel does not have a streams tab");
+    say(
+        &dir,
+        "null\n",
+        "WARNING: x: HTTP Error 403: Forbidden\nERROR: [youtube] x: No formats",
+    );
+    let error = youtube.look_up("x").await.unwrap_err().to_string();
+    assert!(error.contains("refuses"), "{error}");
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    say(&dir, "null", "ERROR: [youtube] x: Video unavailable");
+    let error = youtube.look_up("x").await.unwrap_err().to_string();
+    assert_eq!(error, "YouTube: Video unavailable");
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    let quick: Vec<_> = asked.lines().map(|line| line.contains(QUICK)).collect();
+    assert_eq!(quick, [true, false]);
+    let missing = YouTube::with(dir.join("none").to_string_lossy().into_owned());
+    let error = missing.look_up("x").await.unwrap_err().to_string();
+    assert!(error.contains("not installed"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reads_playlists() {
+    let playlist = serde_json::json!({"id": "PLabc", "channel_id": "UCabc", "channel": "Ana",
+        "title": "Talks", "thumbnails": [{"url": "https://a.com/1", "width": 336, "height": 188}],
+        "entries": [
+            {"id": "a", "title": "Fine"},
+            {"id": "b", "title": "[Private video]"},
+            {"id": "c", "title": "Soon", "live_status": "is_upcoming"},
+            {"id": "d", "title": "Members", "availability": "subscriber_only"},
+            {"id": "e", "title": "Was live", "live_status": "was_live"}]});
+    let feed = feed(&[playlist]).unwrap();
+    assert_eq!(
+        (feed.title.as_str(), feed.author.as_deref()),
+        ("Talks", Some("Ana"))
+    );
+    assert_eq!(feed.image.as_deref(), Some("https://a.com/1"));
+    assert_eq!(feed.source, Some(source("playlist?list=PLabc".into())));
+    let titles: Vec<_> = feed.episodes.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Fine", "Was live"]);
+}
+
+#[test]
+fn parses_addresses() {
+    for (input, path) in [
+        ("@Show", "@show"),
+        ("youtube.com/@Show/videos", "@show"),
+        (
+            "https://m.youtube.com/channel/UCa-b_c?si=x",
+            "channel/UCa-b_c",
+        ),
+        ("https://www.youtube.com/c/Show", "c/Show"),
+        (
+            "https://www.youtube.com/playlist?list=PLabc",
+            "playlist?list=PLabc",
+        ),
+        (
+            "https://www.youtube.com/watch?v=x&list=PLabc",
+            "playlist?list=PLabc",
+        ),
+        (
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UCabc",
+            "channel/UCabc",
+        ),
+    ] {
+        let parsed = parse(input).unwrap();
+        assert_eq!(parsed, Some(source(path.into())), "{input}");
+        assert_eq!(parse(&address(path)).unwrap(), parsed, "{input}");
+    }
+    for input in [
+        "https://youtu.be/x",
+        "https://www.youtube.com/watch?v=x&list=RDx",
+        "@a b",
+    ] {
+        assert!(parse(input).is_err(), "{input}");
+    }
+    for input in ["https://a.com/@show", "npub1", "a.com"] {
+        assert_eq!(parse(input).unwrap(), None, "{input}");
+    }
+}

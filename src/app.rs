@@ -344,10 +344,7 @@ fn now_playing(engine: &Engine, player: &PlayerState, colors: &Colors, size: f32
     let now = player.now.as_ref();
     let (text, color) = match &player.error {
         Some(error) => (error.clone(), colors.error),
-        None => (
-            now.map(|n| n.podcast_title.clone()).unwrap_or_default(),
-            colors.dim,
-        ),
+        None => (player.subtitle(), colors.dim),
     };
     rect()
         .horizontal()

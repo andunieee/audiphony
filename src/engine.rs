@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -37,6 +38,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 const TRIES: u32 = 5;
+const PIECE: u64 = if cfg!(test) { 100_000 } else { 10 << 20 };
 const RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 
 /// What to tell the user.
@@ -81,6 +83,10 @@ impl PartialEq for Engine {
 
 impl Engine {
     pub fn start(dir: &Path) -> Result<Self> {
+        Self::with(dir, Net::new(http_client()?))
+    }
+
+    fn with(dir: &Path, net: Net) -> Result<Self> {
         let (covers, audio) = (dir.join("covers"), dir.join("audio"));
         std::fs::create_dir_all(&covers)?;
         std::fs::create_dir_all(&audio)?;
@@ -89,6 +95,12 @@ impl Engine {
         std::fs::create_dir_all(&previews)?;
         let library = Arc::new(Library::open(&dir.join("podmaster.redb"))?);
         let changes = watch::Sender::new(0);
+        let rt: &Runtime = Box::leak(Box::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?,
+        ));
         let player = Player::start(Surroundings {
             library: library.clone(),
             audio_dir: audio.clone(),
@@ -104,17 +116,22 @@ impl Engine {
                 let (library, audio) = (library.clone(), audio.clone());
                 move |id| drop_played(&library, &audio, id)
             }),
+            look_up: Box::new({
+                let (net, library, changes) = (net.clone(), library.clone(), changes.clone());
+                move |id, page, tell| {
+                    let (net, library, changes) = (net.clone(), library.clone(), changes.clone());
+                    rt.spawn(async move {
+                        let found = look_up(&net, &library, id, &page).await;
+                        changes.send_modify(|n| *n += 1);
+                        tell(found.map_err(|e| format!("{e:#}")));
+                    });
+                }
+            }),
         });
-        let rt = Box::leak(Box::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()?,
-        ));
         let engine = Self(Arc::new(Inner {
             rt,
             library,
-            net: Net::new(http_client()?),
+            net,
             covers,
             previews,
             audio,
@@ -139,7 +156,9 @@ impl Engine {
         let engine = self.clone();
         self.0.rt.spawn(async move {
             loop {
-                engine.refresh_older_than(STALE_SECS).await;
+                engine
+                    .refresh_where(|age, rest| age >= rest.max(STALE_SECS))
+                    .await;
                 engine.fetch_covers().await;
                 tokio::time::sleep(CHECK_EVERY).await;
             }
@@ -228,6 +247,10 @@ impl Engine {
         let Fetched::Feed(feed, validators) = fetched else {
             bail!("The server sent no feed");
         };
+        let source = feed.source.clone().unwrap_or(source);
+        if let Some(podcast) = self.library().podcast_with_key(&source.key())? {
+            return Ok((podcast.id, false));
+        }
         let id = self.library().add_podcast(source, &feed, validators)?;
         self.changed();
         Ok((id, true))
@@ -376,7 +399,7 @@ impl Engine {
     pub fn refresh(&self) {
         let engine = self.clone();
         self.0.rt.spawn(async move {
-            engine.refresh_older_than(0).await;
+            engine.refresh_where(|_, _| true).await;
             engine.fetch_covers().await;
         });
     }
@@ -384,7 +407,9 @@ impl Engine {
     /// Refreshes while the app is not open. Gives what is new since the user last looked.
     #[cfg(any(test, target_os = "android"))]
     pub fn refresh_in_background(&self) -> Vec<String> {
-        self.0.rt.block_on(self.refresh_older_than(0));
+        self.0
+            .rt
+            .block_on(self.refresh_where(|age, rest| age >= rest));
         let news = self.take_news();
         match self.library().settings() {
             Ok(settings) if settings.notify => news,
@@ -397,7 +422,8 @@ impl Engine {
         std::mem::take(&mut *self.0.news.lock().unwrap())
     }
 
-    async fn refresh_older_than(&self, secs: u64) {
+    /// Refreshes those `is_due` says so of, given how long ago it was and how long they should rest.
+    async fn refresh_where(&self, is_due: impl Fn(u64, u64) -> bool) {
         if self.0.refreshing.send_replace(true) {
             return;
         }
@@ -406,7 +432,8 @@ impl Engine {
                 let slots = Arc::new(Semaphore::new(REFRESHES_AT_ONCE));
                 let mut tasks = JoinSet::new();
                 for view in podcasts {
-                    if now().saturating_sub(view.podcast.checked_at) < secs {
+                    let age = now().saturating_sub(view.podcast.checked_at);
+                    if !is_due(age, view.podcast.source.rest_secs()) {
                         continue;
                     }
                     let (engine, slots) = (self.clone(), slots.clone());
@@ -599,7 +626,16 @@ impl Engine {
         let mut tries = 0;
         let mime = loop {
             let before = size_of(&part).await;
-            let error = match self.fetch_part(id, &audio.url).await {
+            let (url, piece) = if audio.is_page {
+                let net = &self.0.net;
+                (
+                    look_up(net, self.library(), id, &audio.url).await?.into(),
+                    Some(PIECE),
+                )
+            } else {
+                (Cow::Borrowed(audio.url.as_str()), None)
+            };
+            let error = match self.fetch_part(id, &audio.url, &url, piece).await {
                 Ok(mime) => break mime,
                 Err(e) => e,
             };
@@ -627,74 +663,98 @@ impl Engine {
         Ok((name, size))
     }
 
-    /// Fetches what is missing of the file and gives its type.
-    async fn fetch_part(&self, id: EpisodeId, url: &str) -> Result<Option<String>> {
+    /// Fetches what is missing of the file at `url` and gives its type. `name` stays the same between tries.
+    /// Some servers are only fast with those who ask for a `piece` at a time.
+    async fn fetch_part(
+        &self,
+        id: EpisodeId,
+        name: &str,
+        url: &str,
+        piece: Option<u64>,
+    ) -> Result<Option<String>> {
         let (part, tag) = (self.part_path(id), self.part_path(id).with_extension("tag"));
-        let ask = |range: Option<(u64, String)>| {
+        let ask = |from: u64, validator: Option<String>| {
             let mut request =
                 (self.0.net.http.get(url)).header(header::ACCEPT_ENCODING, "identity");
-            if let Some((had, validator)) = range {
-                request = request
-                    .header(header::RANGE, format!("bytes={had}-"))
-                    .header(header::IF_RANGE, validator);
+            if from > 0 || piece.is_some() {
+                let end = piece.map_or(String::new(), |piece| (from + piece - 1).to_string());
+                request = request.header(header::RANGE, format!("bytes={from}-{end}"));
+            }
+            if let Some(validator) = validator {
+                request = request.header(header::IF_RANGE, validator);
             }
             request.send()
         };
-        let range = resumable(&part, url).await;
-        let mut had = range.as_ref().map_or(0, |(had, _)| *had);
-        let mut response = ask(range).await?;
-        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-            response = ask(None).await?;
-        }
-        let mut response = response.error_for_status()?;
-        let read = |name| {
-            let value = response.headers().get(name)?;
-            Some(value.to_str().ok()?.to_owned())
+        let (mut size, mut validator) = match resumable(&part, name).await {
+            Some((had, validator)) => (had, Some(validator)),
+            None => (0, None),
         };
-        let mime = read(header::CONTENT_TYPE);
-        if mime.as_ref().is_some_and(|m| m.starts_with("text/")) {
-            bail!("The server sent a page instead of audio");
-        }
-        let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
-        let mut file = if resumed {
-            let start = format!("bytes {had}-");
-            if !read(header::CONTENT_RANGE).is_some_and(|range| range.starts_with(&start)) {
+        let mut begun = false;
+        let mut told = Instant::now();
+        loop {
+            let mut response = ask(size, validator.take()).await?;
+            if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && !begun {
+                size = 0;
+                response = ask(0, None).await?;
+            }
+            let mut response = response.error_for_status()?;
+            let read = |name| {
+                let value = response.headers().get(name)?;
+                Some(value.to_str().ok()?.to_owned())
+            };
+            let mime = read(header::CONTENT_TYPE);
+            if mime.as_ref().is_some_and(|m| m.starts_with("text/")) {
+                bail!("The server sent a page instead of audio");
+            }
+            let is_piece = response.status() == StatusCode::PARTIAL_CONTENT;
+            let range = read(header::CONTENT_RANGE).filter(|_| is_piece);
+            if is_piece
+                && !(range.as_ref()).is_some_and(|r| r.starts_with(&format!("bytes {size}-")))
+            {
                 let _ = fs::remove_file(&tag).await;
                 bail!("The server sent the wrong part of the file");
             }
-            fs::OpenOptions::new().append(true).open(&part).await?
-        } else {
-            had = 0;
-            let strong = read(header::ETAG).filter(|etag| !etag.starts_with("W/"));
-            let _ = fs::remove_file(&tag).await;
-            let file = fs::File::create(&part).await?;
-            if let Some(validator) = strong.or_else(|| read(header::LAST_MODIFIED)) {
-                fs::write(&tag, format!("{url}\n{validator}")).await?;
+            if !is_piece {
+                size = 0;
             }
-            file
-        };
-        let total = response.content_length().map(|length| had + length);
-        let mut size = had;
-        let mut told = Instant::now();
-        self.tell_progress(id, size, total);
-        loop {
-            let chunk = match response.chunk().await {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => break,
-                Err(e) => {
-                    file.flush().await?;
-                    return Err(e.into());
+            let mut file = if size > 0 {
+                fs::OpenOptions::new().append(true).open(&part).await?
+            } else {
+                let strong = read(header::ETAG).filter(|etag| !etag.starts_with("W/"));
+                let _ = fs::remove_file(&tag).await;
+                let file = fs::File::create(&part).await?;
+                if let Some(validator) = strong.or_else(|| read(header::LAST_MODIFIED)) {
+                    fs::write(&tag, format!("{name}\n{validator}")).await?;
                 }
+                file
             };
-            file.write_all(&chunk).await?;
-            size += chunk.len() as u64;
-            if told.elapsed() >= PROGRESS_EVERY {
-                told = Instant::now();
-                self.tell_progress(id, size, total);
+            begun = true;
+            let whole = range.and_then(|range| range.rsplit('/').next()?.parse().ok());
+            let total = whole.or_else(|| Some(size + response.content_length()?));
+            let before = size;
+            self.tell_progress(id, size, total);
+            loop {
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(e) => {
+                        file.flush().await?;
+                        return Err(e.into());
+                    }
+                };
+                file.write_all(&chunk).await?;
+                size += chunk.len() as u64;
+                if told.elapsed() >= PROGRESS_EVERY {
+                    told = Instant::now();
+                    self.tell_progress(id, size, total);
+                }
+            }
+            file.sync_all().await?;
+            let is_whole = piece.is_none() || !is_piece || whole.is_none_or(|whole| size >= whole);
+            if is_whole || size == before {
+                return Ok(mime);
             }
         }
-        file.sync_all().await?;
-        Ok(mime)
     }
 
     fn tell_progress(&self, id: EpisodeId, size: u64, total: Option<u64>) {
@@ -702,6 +762,15 @@ impl Engine {
             p.insert(id, (size, total));
         });
     }
+}
+
+/// Finds the audio in a page, and keeps what else that tells of the episode.
+async fn look_up(net: &Net, library: &Library, id: EpisodeId, page: &str) -> Result<String> {
+    let found = net.youtube.look_up(page).await?;
+    if let Err(e) = library.set_found(id, &found) {
+        log::error!("could not keep what was found of an episode: {e:#}");
+    }
+    Ok(found.url)
 }
 
 async fn size_of(path: &Path) -> u64 {
@@ -759,6 +828,7 @@ fn extension(url: &str, mime: Option<&str>) -> &'static str {
     from_url.unwrap_or(match mime {
         Some("audio/mp4" | "audio/x-m4a" | "audio/m4a") => "m4a",
         Some("audio/ogg" | "audio/opus") => "ogg",
+        Some("audio/webm" | "video/webm") => "webm",
         Some("audio/aac") => "aac",
         Some("video/mp4") => "mp4",
         _ => "mp3",

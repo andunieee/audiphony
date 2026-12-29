@@ -29,6 +29,7 @@ fn feed(title: &str, count: u64) -> Feed {
                 audio: vec![Audio {
                     url: format!("https://example.com/{i}.mp3"),
                     mime: None,
+                    is_page: false,
                 }],
                 image: None,
                 link: Some("https://example.com".into()),
@@ -44,8 +45,10 @@ fn feed(title: &str, count: u64) -> Feed {
                 published: now() - (count - i) * 86_400 * 3,
                 notes: "<p>In this episode we talk about examples.</p><ul><li>One</li><li>Two &amp; three</li></ul>".into(),
                 notes_format: NotesFormat::Html,
+                is_outline: false,
             })
             .collect(),
+        source: None,
     }
 }
 

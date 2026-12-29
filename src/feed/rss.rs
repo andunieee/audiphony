@@ -44,6 +44,7 @@ pub fn parse(bytes: &[u8]) -> Result<Feed> {
         website: text(channel.link()),
         image: image.and_then(text),
         episodes: channel.items().iter().filter_map(episode).collect(),
+        source: None,
     })
 }
 
@@ -73,7 +74,11 @@ fn episode(item: &rss::Item) -> Option<FeedEpisode> {
             .title()
             .and_then(text)
             .unwrap_or_else(|| "Untitled episode".into()),
-        audio: vec![Audio { url, mime }],
+        audio: vec![Audio {
+            url,
+            mime,
+            is_page: false,
+        }],
         image: itunes.and_then(|i| i.image()).and_then(text),
         link: item.link().and_then(text),
         duration_ms: itunes.and_then(|i| i.duration()).and_then(duration_ms),
@@ -81,6 +86,7 @@ fn episode(item: &rss::Item) -> Option<FeedEpisode> {
         chapters: chapters(item),
         notes: notes.to_owned(),
         notes_format: NotesFormat::Html,
+        is_outline: false,
     })
 }
 

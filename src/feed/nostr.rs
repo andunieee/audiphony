@@ -521,6 +521,7 @@ fn feed(
         website: link(about, "website").or(profile.website),
         image: link(about, "image").or(profile.picture),
         episodes,
+        source: None,
     }
 }
 
@@ -530,6 +531,7 @@ fn episode(event: &Event) -> Option<FeedEpisode> {
         .map(|tag| Audio {
             url: tag[1].clone(),
             mime: tag.get(2).filter(|mime| mime.contains('/')).cloned(),
+            is_page: false,
         })
         .collect();
     if audio.is_empty() {
@@ -556,6 +558,7 @@ fn episode(event: &Event) -> Option<FeedEpisode> {
             notes.to_owned()
         },
         notes_format: NotesFormat::Markdown,
+        is_outline: false,
     })
 }
 

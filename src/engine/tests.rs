@@ -30,31 +30,37 @@ impl Server {
                 let mut stream = stream.unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let request = lines.next().unwrap().unwrap();
-                let mut from = 0;
+                let (mut from, mut until, mut ranged) = (0, usize::MAX, false);
                 for line in lines {
                     let line = line.unwrap().to_lowercase();
                     if line.is_empty() {
                         break;
                     }
                     if let Some(range) = line.strip_prefix("range: bytes=") {
-                        from = range.trim_end_matches('-').parse().unwrap();
-                        asked.lock().unwrap().push(from);
+                        let (start, end) = range.split_once('-').unwrap();
+                        from = start.parse().unwrap();
+                        until = end.parse().map_or(usize::MAX, |end: usize| end + 1);
+                        ranged = true;
+                        if from > 0 {
+                            asked.lock().unwrap().push(from);
+                        }
                     }
                 }
                 let path = request.split(' ').nth(1).unwrap();
                 let page = served.lock().unwrap().get(path).cloned();
                 let (status, (mime, body, cut)) = match page {
-                    Some(page) if from > 0 => ("206 Partial Content", page),
+                    Some(page) if ranged => ("206 Partial Content", page),
                     Some(page) => ("200 OK", page),
                     None => ("404 Not Found", ("text/plain".into(), vec![], None)),
                 };
+                let until = until.min(body.len());
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nETag: \"1\"\r\nContent-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n",
-                    body.len() - from,
-                    body.len().saturating_sub(1),
+                    until - from,
+                    until.saturating_sub(1),
                     body.len(),
                 );
-                let end = cut.map_or(body.len(), |cut| (from + cut).min(body.len()));
+                let end = cut.map_or(until, |cut| (from + cut).min(until));
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&body[from..end]);
             }
@@ -326,5 +332,63 @@ fn fetches_chapters_when_asked() {
         let list = engine.library().chapters(episode).unwrap().unwrap();
         list.chapters.len() == 2
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn plays_and_downloads_videos() {
+    use crate::feed::youtube::tests::{channel, fake, say};
+
+    let dir = temp_dir("videos");
+    let tool = dir.join("tool");
+    let youtube = fake(&tool);
+    let net = Net {
+        youtube,
+        ..Net::new(http_client().unwrap())
+    };
+    let server = Server::start();
+    let body: Vec<u8> = (0..450_000u32).map(|i| (i % 251) as u8).collect();
+    server.serve("/audio", "audio/mp4", body.clone());
+    let engine = Engine::with(&dir.join("data"), net).unwrap();
+    let rt = Runtime::new().unwrap();
+
+    say(&tool, &channel(&[("a", now())]), "");
+    let id = rt.block_on(engine.subscribe("@show".into())).unwrap();
+    let again = "https://www.youtube.com/channel/UCabc".to_owned();
+    assert_eq!(rt.block_on(engine.subscribe(again)).unwrap(), id);
+    assert_eq!(
+        rt.block_on(engine.subscribe("@renamed".into())).unwrap(),
+        id
+    );
+    say(&tool, &channel(&[("b", now()), ("a", now())]), "");
+    assert!(engine.refresh_in_background().is_empty());
+    engine.change(|library| library.change_podcast(id, |p| p.checked_at = 0));
+    assert_eq!(engine.refresh_in_background(), ["Show: Video b"]);
+
+    let video = serde_json::json!({"url": format!("{}/audio", server.url), "timestamp": 77,
+        "description": "Notes", "chapters": [{"start_time": 0.0, "end_time": 5.0, "title": "Intro"}]});
+    say(&tool, &video.to_string(), "");
+    let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
+    engine.download(episode);
+    wait("the download", || {
+        let download = engine.library().download(episode).unwrap().unwrap();
+        assert!(
+            !matches!(download.state, DownloadState::Failed { .. }),
+            "{download:?}"
+        );
+        download.state == DownloadState::Done
+    });
+    let file = dir.join("data/audio").join(format!("{}.m4a", episode.0));
+    assert!(std::fs::read(file).unwrap() == body);
+    assert_eq!(
+        *server.ranges.lock().unwrap(),
+        [100_000, 200_000, 300_000, 400_000]
+    );
+    let view = engine.library().episode(episode).unwrap().unwrap();
+    assert_eq!(view.episode.published, 77);
+    assert_eq!(
+        engine.library().note(episode).unwrap().unwrap().text,
+        "Notes"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

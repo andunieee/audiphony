@@ -6,6 +6,8 @@ use crate::library::tests::{library, subscribe};
 #[derive(Default)]
 struct Fake {
     loads: Mutex<Vec<(u64, Track)>>,
+    announced: Mutex<Vec<(u64, Track)>>,
+    lookups: Mutex<Vec<(String, OnFound)>>,
     position: Mutex<Option<u64>>,
     duration: Mutex<Option<u64>>,
     speed: Mutex<f64>,
@@ -13,6 +15,9 @@ struct Fake {
 }
 
 impl Backend for Arc<Fake> {
+    fn announce(&self, ticket: u64, track: Track) {
+        self.announced.lock().unwrap().push((ticket, track));
+    }
     fn load(&self, ticket: u64, track: Track) {
         *self.position.lock().unwrap() = Some(track.start_ms);
         self.loads.lock().unwrap().push((ticket, track));
@@ -50,7 +55,7 @@ fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
     prepare(&library, &ids);
     let fake = Arc::new(Fake::default());
     let (tx, rx) = mpsc::channel();
-    let backend = fake.clone();
+    let (backend, lookups) = (fake.clone(), fake.clone());
     let player = Player::with(
         Surroundings {
             library: library.clone(),
@@ -58,6 +63,9 @@ fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
             cover: Box::new(|_| None),
             changed: Box::new(|| {}),
             played: Box::new(|_| {}),
+            look_up: Box::new(move |_, page, tell| {
+                lookups.lookups.lock().unwrap().push((page, tell));
+            }),
         },
         Box::new(move || Ok(Box::new(backend.clone()))),
         tx,
@@ -114,6 +122,56 @@ fn goes_on_with_the_queue() {
     s.tell(Update::Ended);
     assert_eq!(s.state().status, Status::Idle);
     assert_eq!(s.library.current().unwrap(), None);
+}
+
+#[test]
+fn looks_up_pages() {
+    let s = setup(|library, ids| {
+        library.enqueue(ids[1], false).unwrap();
+        let podcast = library.podcasts().unwrap()[0].podcast.id;
+        let mut feed = crate::library::tests::feed(&["a", "b", "c"]);
+        for episode in &mut feed.episodes {
+            episode.audio[0].is_page = true;
+        }
+        let known = crate::feed::Validators::default();
+        library.update_podcast(podcast, &feed, known).unwrap();
+    });
+    let look = || s.fake.lookups.lock().unwrap().pop().unwrap();
+    s.player.send(Command::Play(s.ids[0]));
+    assert_eq!(s.state().status, Status::Loading);
+    let (page, stale) = look();
+    assert_eq!(page, "https://a.com/a.mp3");
+    assert_eq!(s.fake.announced.lock().unwrap().len(), 1);
+    s.player.send(Command::Play(s.ids[0]));
+    s.state();
+    assert!(s.fake.lookups.lock().unwrap().is_empty());
+    s.player.send(Command::Toggle);
+    assert_eq!(s.state().status, Status::Paused);
+    stale(Ok("https://stale".into()));
+    s.state();
+    assert!(s.fake.loads.lock().unwrap().is_empty());
+
+    s.player.send(Command::Toggle);
+    s.player.send(Command::SeekTo(20_000));
+    s.state();
+    look().1(Ok("https://fresh".into()));
+    s.state();
+    let (_, track) = s.last_load();
+    assert_eq!(
+        (track.source.as_str(), track.start_ms),
+        ("https://fresh", 20_000)
+    );
+    s.tell(Update::Loaded);
+    assert_eq!(s.state().status, Status::Playing);
+
+    s.tell(Update::Ended);
+    assert_eq!(s.playing(), Some(s.ids[1]));
+    look().1(Err("refused".into()));
+    let state = s.state();
+    assert_eq!(
+        (state.status, state.error.as_deref()),
+        (Status::Paused, Some("refused"))
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@ mod nostr;
 pub mod opml;
 mod rss;
 pub mod search;
+pub mod youtube;
 
 use anyhow::{Context, Result, bail};
 
@@ -12,12 +13,16 @@ use crate::store::{Audio, Chapter, NotesFormat, Source};
 pub struct Net {
     pub http: reqwest::Client,
     pub nostr: nostr::Nostr,
+    pub youtube: youtube::YouTube,
 }
 
 impl Net {
     pub fn new(http: reqwest::Client) -> Self {
-        let nostr = nostr::Nostr::default();
-        Self { http, nostr }
+        Self {
+            http,
+            nostr: Default::default(),
+            youtube: Default::default(),
+        }
     }
 }
 
@@ -42,6 +47,8 @@ pub struct Feed {
     pub website: Option<String>,
     pub image: Option<String>,
     pub episodes: Vec<FeedEpisode>,
+    /// Where to find it from now on, if the address given was only one of several.
+    pub source: Option<Source>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +70,8 @@ pub struct FeedEpisode {
     pub chapters: Option<FeedChapters>,
     pub notes: String,
     pub notes_format: NotesFormat,
+    /// Its date is rough and more can be known of it: for an episode there already, that stays.
+    pub is_outline: bool,
 }
 
 /// Whether what was typed is an address, and not words to search for.
@@ -71,18 +80,21 @@ pub fn is_address(input: &str) -> bool {
     let nostr = ["npub1", "nprofile1", "naddr1", "nostr:"];
     input.contains("://")
         || input.starts_with("feed:")
+        || (input.starts_with('@') && !input.contains(char::is_whitespace))
         || nostr.iter().any(|start| input.starts_with(start))
         || (input.contains('.') && !input.contains(char::is_whitespace) && !input.ends_with('.'))
 }
 
 impl Source {
-    /// Reads what a person types or pastes: a feed address or a nostr identifier.
+    /// Reads what a person types or pastes: a feed address, a nostr identifier or a YouTube channel.
     pub fn parse(input: &str) -> Result<Source> {
         let input = input.trim();
         if input.is_empty() {
             bail!("Paste the address of a feed");
         }
-        if let Some(source) = nostr::parse(input)? {
+        if let Some(source) =
+            nostr::parse(input)?.map_or_else(|| youtube::parse(input), |s| Ok(Some(s)))?
+        {
             return Ok(source);
         }
         let rest = ["feed:", "itpc:", "pcast:", "podcast:"]
@@ -106,6 +118,15 @@ impl Source {
         match self {
             Source::Rss { url } => format!("rss:{url}"),
             Source::Nostr { pubkey, .. } => format!("nostr:{pubkey}"),
+            Source::YouTube { path } => format!("youtube:{path}"),
+        }
+    }
+
+    /// How long to leave it alone between checks nobody asked for.
+    pub fn rest_secs(&self) -> u64 {
+        match self {
+            Source::YouTube { .. } => 3 * 60 * 60 - 5 * 60,
+            _ => 0,
         }
     }
 
@@ -113,6 +134,7 @@ impl Source {
         match self {
             Source::Rss { url } => url.clone(),
             Source::Nostr { pubkey, relays } => nostr::address(pubkey, relays),
+            Source::YouTube { path } => youtube::address(path),
         }
     }
 
@@ -120,6 +142,7 @@ impl Source {
         match self {
             Source::Rss { url } => rss::fetch(&net.http, url, known).await,
             Source::Nostr { pubkey, relays } => net.nostr.fetch(pubkey, relays, known).await,
+            Source::YouTube { path } => net.youtube.fetch(path, known).await,
         }
     }
 }
@@ -127,12 +150,15 @@ impl Source {
 /// Reads a `podcast:chapters` file.
 pub fn parse_chapters(json: &[u8]) -> Result<Vec<Chapter>> {
     let file: serde_json::Value = serde_json::from_slice(json)?;
-    let listed = file["chapters"].as_array().context("no chapters in it")?;
-    let mut chapters: Vec<_> = listed
-        .iter()
+    anyhow::ensure!(file["chapters"].is_array(), "no chapters in it");
+    Ok(chapters_in(&file["chapters"], "startTime"))
+}
+
+fn chapters_in(listed: &serde_json::Value, start_key: &str) -> Vec<Chapter> {
+    let mut chapters: Vec<_> = (listed.as_array().into_iter().flatten())
         .filter(|chapter| chapter["toc"] != false)
         .filter_map(|chapter| {
-            let start = &chapter["startTime"];
+            let start = &chapter[start_key];
             let secs = match start.as_str() {
                 Some(text) => text.parse().ok()?,
                 None => start.as_f64()?,
@@ -144,7 +170,7 @@ pub fn parse_chapters(json: &[u8]) -> Result<Vec<Chapter>> {
         })
         .collect();
     chapters.sort_by_key(|c| c.start_ms);
-    Ok(chapters)
+    chapters
 }
 
 #[cfg(test)]

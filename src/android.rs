@@ -12,14 +12,17 @@ use std::{
 
 use freya::prelude::{LaunchHandle, RendererContext, State, WritableUtils, use_state};
 use jni::{
-    Env, EnvUnowned, JavaVM, jni_sig,
+    Env, EnvUnowned, JavaVM, jni_sig, jni_str,
     objects::{JClass, JObject, JString},
+    refs::Global,
     strings::JNIStr,
 };
 use winit::platform::android::activity::AndroidApp;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 static HANDLE: OnceLock<LaunchHandle> = OnceLock::new();
+/// The `App`, which is there even without an activity.
+static JAVA_APP: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 
 use crate::engine::Engine;
 
@@ -104,6 +107,57 @@ pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeSetDark(
             state.set_if_modified(dark);
         }
     });
+}
+
+/// Runs `yt-dlp`, unpacked and up to date.
+pub fn yt_dlp() -> Option<std::process::Command> {
+    let app = JAVA_APP.get()?;
+    let vm = JavaVM::singleton().ok()?;
+    let dirs = vm.attach_current_thread(|env| {
+        let dirs = env
+            .call_method(
+                app,
+                jni_str!("prepareYtDlp"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )
+            .and_then(|dirs| env.cast_local::<JString>(dirs.l()?)?.try_to_string(env));
+        if dirs.is_err() {
+            env.exception_describe();
+            env.exception_clear();
+        }
+        dirs
+    });
+    let dirs = dirs
+        .inspect_err(|e: &jni::errors::Error| log::error!("preparing yt-dlp: {e}"))
+        .ok()?;
+    let mut dirs = dirs.lines();
+    let (programs, files, cache) = (dirs.next()?, dirs.next()?, dirs.next()?);
+    let python = format!("{files}/packages/python/usr");
+    let mut command = std::process::Command::new(format!("{programs}/libpython.so"));
+    command
+        .arg(format!("{files}/yt-dlp/yt-dlp"))
+        .arg("--no-cache-dir")
+        .arg(format!("--js-runtimes=quickjs:{programs}/libqjs.so"))
+        .env("LD_LIBRARY_PATH", format!("{python}/lib"))
+        .env("SSL_CERT_FILE", format!("{python}/etc/tls/cert.pem"))
+        .env("PYTHONHOME", &python)
+        .env("HOME", &python)
+        .env("TMPDIR", cache);
+    Some(command)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_podmaster_app_App_nativeInstall<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    app: JObject<'local>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        env.get_java_vm()?;
+        let _ = JAVA_APP.set(env.new_global_ref(app)?);
+        Ok(())
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
 /// Gives the new episodes to notify of, one per line.

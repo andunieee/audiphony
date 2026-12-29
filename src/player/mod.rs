@@ -65,6 +65,15 @@ impl PlayerState {
     pub fn running(&self) -> bool {
         matches!(self.status, Status::Loading | Status::Playing)
     }
+
+    /// The podcast, or that it is not playing yet.
+    pub fn subtitle(&self) -> String {
+        match (&self.now, self.status) {
+            (Some(_), Status::Loading) => "Loading…".into(),
+            (Some(now), _) => now.podcast_title.clone(),
+            (None, _) => String::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +98,8 @@ pub struct Track {
 }
 
 pub trait Backend: Send {
+    /// Shows the track as loading while its address is looked up.
+    fn announce(&self, ticket: u64, track: Track);
     fn load(&self, ticket: u64, track: Track);
     fn pause(&self, paused: bool);
     fn seek(&self, ms: u64);
@@ -112,6 +123,8 @@ pub enum Command {
     /// The speed or whether the episode still exists may have changed.
     Reload,
     Update(u64, Update),
+    /// The address of the audio in a page.
+    Found(u64, Result<String, String>),
     Shutdown(mpsc::Sender<()>),
     /// Answers once everything sent before is handled.
     #[cfg(test)]
@@ -126,6 +139,8 @@ pub struct Player {
     state: watch::Receiver<PlayerState>,
 }
 
+pub type OnFound = Box<dyn FnOnce(Result<String, String>) + Send>;
+
 /// Where the player finds files and whom it tells that the library changed.
 pub struct Surroundings {
     pub library: Arc<Library>,
@@ -133,6 +148,7 @@ pub struct Surroundings {
     pub cover: Box<dyn Fn(&str) -> Option<PathBuf> + Send>,
     pub changed: Box<dyn Fn() + Send>,
     pub played: Box<dyn Fn(EpisodeId) + Send>,
+    pub look_up: Box<dyn Fn(EpisodeId, String, OnFound) + Send>,
 }
 
 impl Player {
@@ -164,6 +180,8 @@ impl Player {
         let (out, state) = watch::channel(PlayerState::default());
         let mut worker = Worker {
             around,
+            tx: tx.clone(),
+            looking: false,
             start_backend,
             backend: None,
             state: PlayerState::default(),
@@ -209,6 +227,9 @@ impl Player {
 
 struct Worker {
     around: Surroundings,
+    tx: mpsc::Sender<Command>,
+    /// For the address of the current episode.
+    looking: bool,
     start_backend: StartBackend,
     backend: Option<Box<dyn Backend>>,
     state: PlayerState,
@@ -223,7 +244,7 @@ struct Worker {
     /// As the backend tells it: what feeds say is often off.
     real_duration_ms: Option<u64>,
     /// What else to try if the current source fails.
-    sources: VecDeque<String>,
+    sources: VecDeque<Audio>,
     saved: Instant,
     ticked: Instant,
     /// Unix seconds.
@@ -276,6 +297,9 @@ impl Worker {
     fn handle(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Play(id) => {
+                if self.current() == Some(id) && self.looking {
+                    return Ok(());
+                }
                 if self.current() == Some(id) && self.loaded {
                     if !self.state.running() {
                         self.set_paused(false);
@@ -288,7 +312,10 @@ impl Worker {
                 let Some(id) = self.current() else {
                     return self.next();
                 };
-                if self.loaded {
+                if self.looking {
+                    self.stop_looking();
+                    Ok(())
+                } else if self.loaded {
                     self.set_paused(self.state.running());
                     Ok(())
                 } else {
@@ -331,7 +358,17 @@ impl Worker {
             Command::Update(ticket, update) if ticket == self.ticket && self.loaded => {
                 self.update(update)
             }
-            Command::Update(..) | Command::Shutdown(_) => Ok(()),
+            Command::Found(ticket, found) if ticket == self.ticket && self.looking => {
+                self.looking = false;
+                match found {
+                    Ok(url) => {
+                        self.load(url);
+                        Ok(())
+                    }
+                    Err(reason) => self.failed(reason),
+                }
+            }
+            Command::Update(..) | Command::Found(..) | Command::Shutdown(_) => Ok(()),
         }
     }
 
@@ -353,12 +390,16 @@ impl Worker {
         let Some(view) = library.episode(id)? else {
             return Ok(false);
         };
-        self.sources = view.episode.audio.iter().map(|a| a.url.clone()).collect();
+        self.sources = view.episode.audio.into();
         let file = view.download.and_then(|d| d.file);
         if let Some(path) = file.map(|file| self.around.audio_dir.join(file))
             && path.is_file()
         {
-            self.sources.push_front(path.to_string_lossy().into_owned());
+            self.sources.push_front(Audio {
+                url: path.to_string_lossy().into_owned(),
+                mime: None,
+                is_page: false,
+            });
         }
         let podcast = library.podcast(view.episode.podcast)?;
         self.boost_db = podcast.map_or(0, |p| p.boost_db);
@@ -440,11 +481,15 @@ impl Worker {
 
     fn load_next_source(&mut self) -> Result<()> {
         (self.loaded, self.ready, self.seek_when_ready) = (false, false, None);
+        self.looking = false;
         self.real_duration_ms = None;
         self.ticket += 1;
         let Some(source) = self.sources.pop_front() else {
             self.state.status = Status::Paused;
             anyhow::bail!("This episode has no audio");
+        };
+        let Some(id) = self.current() else {
+            return Ok(());
         };
         if self.backend.is_none() {
             match (self.start_backend)() {
@@ -455,24 +500,66 @@ impl Worker {
                 }
             }
         }
-        let (Some(now), Some(backend)) = (&self.state.now, &self.backend) else {
+        if !source.is_page {
+            self.load(source.url);
             return Ok(());
-        };
-        self.remote = source.starts_with("http");
-        backend.load(
-            self.ticket,
-            Track {
-                source,
-                title: now.title.clone(),
-                artist: now.podcast_title.clone(),
-                cover: now.cover.as_deref().and_then(&self.around.cover),
-                start_ms: self.state.position_ms,
-                speed: f64::from(self.state.speed) / 100.,
-                boost_db: self.boost_db,
-            },
-        );
-        self.loaded = true;
+        }
+        self.looking = true;
         self.state.status = Status::Loading;
+        if let (Some(track), Some(backend)) = (self.track(String::new()), &self.backend) {
+            backend.announce(self.ticket, track);
+        }
+        let (tx, ticket) = (self.tx.clone(), self.ticket);
+        let tell = move |found| {
+            let _ = tx.send(Command::Found(ticket, found));
+        };
+        (self.around.look_up)(id, source.url, Box::new(tell));
+        Ok(())
+    }
+
+    fn track(&self, source: String) -> Option<Track> {
+        let now = self.state.now.as_ref()?;
+        Some(Track {
+            source,
+            title: now.title.clone(),
+            artist: now.podcast_title.clone(),
+            cover: now.cover.as_deref().and_then(&self.around.cover),
+            start_ms: self.state.position_ms,
+            speed: f64::from(self.state.speed) / 100.,
+            boost_db: self.boost_db,
+        })
+    }
+
+    fn load(&mut self, url: String) {
+        self.remote = url.starts_with("http");
+        if let (Some(track), Some(backend)) = (self.track(url), &self.backend) {
+            backend.load(self.ticket, track);
+            self.loaded = true;
+            self.state.status = Status::Loading;
+        }
+    }
+
+    fn stop_looking(&mut self) {
+        self.looking = false;
+        self.ticket += 1;
+        self.state.status = Status::Paused;
+        if let Some(backend) = &self.backend {
+            backend.pause(true);
+        }
+    }
+
+    fn failed(&mut self, reason: String) -> Result<()> {
+        if !self.sources.is_empty() {
+            log::warn!("trying another source: {reason}");
+            return self.load_next_source();
+        }
+        self.save();
+        (self.loaded, self.ready) = (false, false);
+        self.state.status = Status::Paused;
+        self.state.error = Some(reason);
+        if let Some(backend) = &self.backend {
+            backend.pause(true);
+        }
         Ok(())
     }
 
@@ -487,8 +574,12 @@ impl Worker {
         if let Some(backend) = &self.backend {
             backend.stop();
         }
+        self.forget();
+    }
+
+    fn forget(&mut self) {
         self.ticket += 1;
-        (self.loaded, self.ready) = (false, false);
+        (self.loaded, self.ready, self.looking) = (false, false, false);
         self.real_duration_ms = None;
         self.state = PlayerState {
             speed: self.state.speed,
@@ -592,17 +683,7 @@ impl Worker {
                 Ok(())
             }
             Update::Ended => self.ended(),
-            Update::Failed(reason) if self.sources.is_empty() => {
-                self.save();
-                (self.loaded, self.ready) = (false, false);
-                self.state.status = Status::Paused;
-                self.state.error = Some(reason);
-                Ok(())
-            }
-            Update::Failed(reason) => {
-                log::warn!("trying another source: {reason}");
-                self.load_next_source()
-            }
+            Update::Failed(reason) => self.failed(reason),
         }
     }
 
@@ -620,7 +701,14 @@ impl Worker {
             anyhow::bail!("The connection was lost");
         }
         self.around.library.finish(id)?;
-        self.clear();
+        let goes_on = self.state.sleep != Some(Sleep::EpisodeEnd)
+            && !self.around.library.queue_ids()?.is_empty();
+        // Android may not let it start again once it stopped.
+        if goes_on {
+            self.forget();
+        } else {
+            self.clear();
+        }
         self.around.library.set_current(None)?;
         (self.around.played)(id);
         (self.around.changed)();

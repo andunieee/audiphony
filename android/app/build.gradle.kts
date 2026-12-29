@@ -110,4 +110,5 @@ tasks.named("preBuild") {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.youtubedl.android)
 }

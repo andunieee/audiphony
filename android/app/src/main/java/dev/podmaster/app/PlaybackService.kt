@@ -53,9 +53,11 @@ private const val CONTROL_FORWARD = 4
 private const val CONTROL_SEEK_TO = 5
 
 private const val CLOCK_EVERY_MS = 1000L
+private const val LOOKUP_MS = 150_000L
 
 class Track(
     val ticket: Long,
+    /** Empty while it is being looked up. */
     val source: String,
     val title: String,
     val artist: String,
@@ -161,6 +163,9 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private lateinit var focus: AudioFocusRequest
     private var wifiLock: WifiManager.WifiLock? = null
 
+    /** While the address of the track is looked up: no player keeps the phone awake then. */
+    private lateinit var lookupLock: PowerManager.WakeLock
+
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -195,6 +200,9 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         wifiLock = applicationContext.getSystemService(WifiManager::class.java)
             ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "podmaster:playback")
             ?.apply { setReferenceCounted(false) }
+        lookupLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "podmaster:lookup")
+            .apply { setReferenceCounted(false) }
         session = MediaSession(this, TAG)
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() {
@@ -248,6 +256,14 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     private fun open(track: Track) {
         release()
+        wifiLock?.acquire()
+        cover = track.cover.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) }
+        session.isActive = true
+        if (track.source.isEmpty()) {
+            lookupLock.acquire(LOOKUP_MS)
+            show()
+            return
+        }
         val new = MediaPlayer()
         player = new
         new.setAudioAttributes(attributes)
@@ -286,14 +302,12 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             fail(track, "Android's player cannot open it")
             return
         }
-        wifiLock?.acquire()
         if (!noisyRegistered) {
             registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
             noisyRegistered = true
         }
-        cover = track.cover.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) }
-        session.isActive = true
         show()
+        if (lookupLock.isHeld) lookupLock.release()
     }
 
     private fun fail(track: Track, reason: String) {
@@ -304,6 +318,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     private fun applyPause() {
+        if (paused && lookupLock.isHeld) lookupLock.release()
         val player = player?.takeIf { prepared } ?: return show()
         if (paused) {
             if (player.isPlaying) player.pause()
@@ -469,6 +484,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         duration = -1
         audio.abandonAudioFocusRequest(focus)
         wifiLock?.takeIf { it.isHeld }?.release()
+        if (lookupLock.isHeld) lookupLock.release()
         if (noisyRegistered) {
             unregisterReceiver(noisy)
             noisyRegistered = false
