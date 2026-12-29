@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::*;
+use crate::downloads::DownloadState;
 
 /// Mime, body and after how many bytes to hang up.
 type Page = (String, Vec<u8>, Option<usize>);
@@ -143,7 +144,7 @@ fn subscribes_refreshes_and_downloads() {
 
     let episodes = engine.library().episodes_of(id).unwrap();
     let state = |i: usize| {
-        let download = engine.library().download(episodes[i].episode.id).unwrap();
+        let download = engine.library().download(episodes[i].episode.id);
         download.map(|d| d.state)
     };
     engine.download(episodes[0].episode.id);
@@ -155,9 +156,8 @@ fn subscribes_refreshes_and_downloads() {
     });
     assert_eq!(state(0), Some(DownloadState::Done));
     assert!(matches!(state(1), Some(DownloadState::Failed { .. })));
-    let file = dir
-        .join("audio")
-        .join(format!("{}.mp3", episodes[0].episode.id.0));
+    let file = engine.library().download(episodes[0].episode.id);
+    let file = file.unwrap().file;
     assert_eq!(std::fs::metadata(&file).unwrap().len(), 300_000);
     wait("the log", || engine.library().log().unwrap().len() == 3);
 
@@ -170,7 +170,7 @@ fn subscribes_refreshes_and_downloads() {
     assert_eq!(count(), 2);
     let feed = format!("{}/feed", server.url);
     assert_eq!(rt.block_on(engine.subscribe(feed)).unwrap(), id);
-    assert!(!engine.library().is_archived(id).unwrap());
+    assert!(!engine.library().podcast(id).unwrap().unwrap().archived);
     assert_eq!(count(), 3);
 
     engine.delete_podcast(id);
@@ -218,7 +218,7 @@ fn streams_and_plays_a_file() {
     let (one, two) = (episodes[0].episode.id, episodes[1].episode.id);
     engine.download(two);
     wait("the download", || {
-        let download = engine.library().download(two).unwrap().unwrap();
+        let download = engine.library().download(two).unwrap();
         download.state == DownloadState::Done
     });
     engine.change(|library| {
@@ -243,14 +243,28 @@ fn streams_and_plays_a_file() {
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(state.borrow().position_ms, at);
     assert_eq!(
-        engine.library().episode(one).unwrap().unwrap().position_ms,
+        engine
+            .library()
+            .episode(one)
+            .unwrap()
+            .unwrap()
+            .episode
+            .position_ms,
         at
     );
     engine.player().send(Command::SeekTo(6_000));
     engine.player().send(Command::Toggle);
     server.pages.lock().unwrap().clear();
     wait("the downloaded file", || playing(two));
-    assert!(engine.library().episode(one).unwrap().unwrap().played);
+    assert!(
+        engine
+            .library()
+            .episode(one)
+            .unwrap()
+            .unwrap()
+            .episode
+            .played
+    );
     engine.player().shutdown();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -271,17 +285,17 @@ fn resumes_a_download_that_breaks() {
     let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
     engine.download(episode);
     wait("the download", || {
-        let download = engine.library().download(episode).unwrap().unwrap();
+        let download = engine.library().download(episode).unwrap();
         download.state == DownloadState::Done
     });
-    let file = dir.join("audio").join(format!("{}.mp3", episode.0));
+    let file = engine.library().download(episode).unwrap().file;
     assert!(std::fs::read(&file).unwrap() == body);
     assert!(!server.ranges.lock().unwrap().is_empty());
 
     engine.change(|library| library.change_settings(|s| s.delete_played = true));
     engine.set_played(episode, true);
     assert!(!file.exists());
-    assert!(engine.library().download(episode).unwrap().is_none());
+    assert!(engine.library().download(episode).is_none());
     let left = std::fs::read_dir(dir.join("audio")).unwrap().count();
     assert_eq!(left, 0);
     let _ = std::fs::remove_dir_all(dir);
@@ -342,8 +356,8 @@ fn fetches_chapters_when_asked() {
     let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
     engine.load_chapters(episode);
     wait("the chapters", || {
-        let list = engine.library().chapters(episode).unwrap().unwrap();
-        list.chapters.len() == 2
+        let view = engine.library().episode(episode).unwrap().unwrap();
+        view.episode.chapters.len() == 2
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -384,14 +398,15 @@ fn plays_and_downloads_videos() {
     let episode = engine.library().episodes_of(id).unwrap()[0].episode.id;
     engine.download(episode);
     wait("the download", || {
-        let download = engine.library().download(episode).unwrap().unwrap();
+        let download = engine.library().download(episode).unwrap();
         assert!(
             !matches!(download.state, DownloadState::Failed { .. }),
             "{download:?}"
         );
         download.state == DownloadState::Done
     });
-    let file = dir.join("data/audio").join(format!("{}.m4a", episode.0));
+    let file = engine.library().download(episode).unwrap().file;
+    assert_eq!(file.extension().unwrap(), "m4a");
     assert!(std::fs::read(file).unwrap() == body);
     assert_eq!(
         *server.ranges.lock().unwrap(),

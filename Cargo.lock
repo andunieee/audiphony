@@ -3987,6 +3987,7 @@ dependencies = [
  "ritualistic",
  "rss",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",

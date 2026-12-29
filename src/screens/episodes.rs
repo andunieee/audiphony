@@ -33,6 +33,10 @@ pub struct FindBar {
 impl Component for FindBar {
     fn render(&self) -> impl IntoElement {
         let mut filter = self.filter;
+        let stars = use_library().library().settings().favorite_episodes;
+        let mut names = FILTERS.to_vec();
+        names.retain(|(filter, _)| stars || *filter != Filter::Favorites);
+        let names: Vec<_> = names.into_iter().map(|(_, name)| name).collect();
         let picked = FILTERS.iter().position(|(f, _)| *f == filter());
         let sort = SORTS.iter().position(|(s, _)| *s == self.sort).unwrap_or(0);
         let on_sort = self.on_sort.clone();
@@ -45,11 +49,9 @@ impl Component for FindBar {
                     .placeholder("Search episodes")
                     .width(Size::fill()),
             )
-            .child(chips(
-                &FILTERS.map(|(_, name)| name),
-                picked,
-                move |i: usize| filter.set(FILTERS[i].0),
-            ))
+            .child(chips(&names, picked, move |i: usize| {
+                filter.set(FILTERS[i].0)
+            }))
             .child(
                 rect()
                     .horizontal()

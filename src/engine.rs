@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use reqwest::{StatusCode, header};
 use tokio::{
     fs,
@@ -20,6 +20,7 @@ use tokio::{
 
 use crate::{
     USER_AGENT,
+    downloads::tag_of,
     feed::{
         Fetched, Net, Validators, folder, opml, parse_chapters,
         search::{self, Found},
@@ -62,7 +63,6 @@ struct Inner {
     covers: PathBuf,
     /// Covers of search results, dropped at the next start.
     previews: PathBuf,
-    audio: PathBuf,
     player: Player,
     changes: watch::Sender<u64>,
     progress: watch::Sender<Progress>,
@@ -87,13 +87,12 @@ impl Engine {
     }
 
     fn with(dir: &Path, net: Net) -> Result<Self> {
-        let (covers, audio) = (dir.join("covers"), dir.join("audio"));
+        let covers = dir.join("covers");
         std::fs::create_dir_all(&covers)?;
-        std::fs::create_dir_all(&audio)?;
         let previews = dir.join("previews");
         let _ = std::fs::remove_dir_all(&previews);
         std::fs::create_dir_all(&previews)?;
-        let library = Arc::new(Library::open(&dir.join("podmaster.redb"))?);
+        let library = Arc::new(Library::open(dir)?);
         let changes = watch::Sender::new(0);
         let rt: &Runtime = Box::leak(Box::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -103,7 +102,6 @@ impl Engine {
         ));
         let player = Player::start(Surroundings {
             library: library.clone(),
-            audio_dir: audio.clone(),
             cover: Box::new({
                 let covers = covers.clone();
                 move |url| existing_cover(&covers, url)
@@ -113,8 +111,8 @@ impl Engine {
                 move || changes.send_modify(|n| *n += 1)
             }),
             played: Box::new({
-                let (library, audio) = (library.clone(), audio.clone());
-                move |id| drop_played(&library, &audio, id)
+                let library = library.clone();
+                move |id| drop_played(&library, id)
             }),
             look_up: Box::new({
                 let (net, library, changes) = (net.clone(), library.clone(), changes.clone());
@@ -134,7 +132,6 @@ impl Engine {
             net,
             covers,
             previews,
-            audio,
             player,
             changes,
             progress: watch::Sender::default(),
@@ -145,7 +142,7 @@ impl Engine {
             downloads: Mutex::default(),
             slots: Arc::new(Semaphore::new(DOWNLOADS_AT_ONCE)),
         }));
-        for id in engine.library().pending_downloads()? {
+        for id in engine.library().pending_downloads() {
             engine.spawn_download(id);
         }
         Ok(engine)
@@ -221,7 +218,7 @@ impl Engine {
     pub fn set_played(&self, id: EpisodeId, played: bool) {
         self.change(|library| {
             library.set_played(id, played)?;
-            drop_played(library, &self.0.audio, id);
+            drop_played(library, id);
             Ok(())
         });
     }
@@ -246,7 +243,7 @@ impl Engine {
         let Some(podcast) = self.library().podcast_with_key(&source.key())? else {
             return Ok(None);
         };
-        let (id, archived) = (podcast.id, self.library().is_archived(podcast.id)?);
+        let (id, archived) = (podcast.id, podcast.archived);
         if archived {
             self.library().restore(id)?;
             self.check_again(id).await;
@@ -322,7 +319,7 @@ impl Engine {
     pub fn export(&self) -> Result<String> {
         let podcasts = self.library().podcasts()?;
         let feeds: Vec<_> = (podcasts.iter())
-            .filter(|view| !view.archived && !view.podcast.source.is_folder())
+            .filter(|view| !view.podcast.archived && !view.podcast.source.is_folder())
             .map(|view| (view.podcast.title.as_str(), view.podcast.source.address()))
             .collect();
         Ok(opml::write(
@@ -364,10 +361,11 @@ impl Engine {
 
     /// Gets the chapters of an episode if the feed only says where they are.
     pub fn load_chapters(&self, id: EpisodeId) {
-        let Ok(Some(list)) = self.library().chapters(id) else {
+        let Ok(Some(view)) = self.library().episode(id) else {
             return;
         };
-        let Some(url) = list.url.filter(|_| list.chapters.is_empty()) else {
+        let episode = view.episode;
+        let Some(url) = (episode.chapters_url).filter(|_| episode.chapters.is_empty()) else {
             return;
         };
         if !self.0.chapters_asked.lock().unwrap().insert(id) {
@@ -385,7 +383,7 @@ impl Engine {
                     .await?
                     .error_for_status()?;
                 let chapters = parse_chapters(&response.bytes().await?)?;
-                engine.library().set_chapters(list.id, chapters)
+                engine.library().set_chapters(id, chapters)
             };
             match fetch.await {
                 Ok(()) => engine.changed(),
@@ -448,9 +446,10 @@ impl Engine {
             .rt
             .block_on(self.refresh_where(|age, rest| age >= rest));
         let news = self.take_news();
-        match self.library().settings() {
-            Ok(settings) if settings.notify => news,
-            _ => vec![],
+        if self.library().settings().notify {
+            news
+        } else {
+            vec![]
         }
     }
 
@@ -470,7 +469,7 @@ impl Engine {
                 let mut tasks = JoinSet::new();
                 for view in podcasts {
                     let age = now().saturating_sub(view.podcast.checked_at);
-                    if view.archived || !is_due(age, view.podcast.source.rest_secs()) {
+                    if view.podcast.archived || !is_due(age, view.podcast.source.rest_secs()) {
                         continue;
                     }
                     let (engine, slots) = (self.clone(), slots.clone());
@@ -602,19 +601,7 @@ impl Engine {
         self.0.progress.send_modify(|p| {
             p.remove(&id);
         });
-        let file = self.library().download(id)?.and_then(|d| d.file);
-        self.library().remove_download(id)?;
-        let part = self.part_path(id);
-        let _ = std::fs::remove_file(part.with_extension("tag"));
-        let _ = std::fs::remove_file(part);
-        if let Some(file) = file {
-            let _ = std::fs::remove_file(self.0.audio.join(file));
-        }
-        Ok(())
-    }
-
-    fn part_path(&self, id: EpisodeId) -> PathBuf {
-        self.0.audio.join(format!("{}.part", id.0))
+        self.library().remove_download(id)
     }
 
     fn spawn_download(&self, id: EpisodeId) {
@@ -634,35 +621,34 @@ impl Engine {
         let Ok(Some(view)) = self.library().episode(id) else {
             return;
         };
+        let Some(part) = self.library().download(id).map(|d| d.file) else {
+            return;
+        };
         let mut outcome = Err("The episode has no audio".to_owned());
         for audio in &view.episode.audio {
             outcome = self
-                .fetch_audio(id, audio)
+                .fetch_audio(id, &part, audio)
                 .await
                 .map_err(|e| format!("{e:#}"));
             if outcome.is_ok() {
                 break;
             }
         }
-        let (detail, ok) = match &outcome {
-            Ok((_, size)) => (crate::fmt::bytes(*size), true),
-            Err(reason) => (reason.clone(), false),
-        };
-        let file = outcome.as_ref().ok().map(|(file, _)| file.clone());
-        match self.library().end_download(id, outcome) {
-            Ok(true) => {
-                self.log(LogKind::Audio, view.episode.title, detail, ok);
-                if ok {
-                    self.load_chapters(id);
-                }
+        let outcome = outcome.and_then(|extension| {
+            let kept = self.library().finish_download(id, extension);
+            kept.map_err(|e| format!("{e:#}"))
+        });
+        let (detail, ok) = match outcome {
+            Ok(size) => (crate::fmt::bytes(size), true),
+            Err(reason) => {
+                self.library().fail_download(id, reason.clone());
+                (reason, false)
             }
-            other => {
-                if let Err(e) = other {
-                    log::error!("could not record a download: {e:#}");
-                }
-                if let Some(file) = file {
-                    let _ = fs::remove_file(self.0.audio.join(file)).await;
-                }
+        };
+        if self.library().download(id).is_some() {
+            self.log(LogKind::Audio, view.episode.title, detail, ok);
+            if ok {
+                self.load_chapters(id);
             }
         }
         self.0.downloads.lock().unwrap().remove(&id);
@@ -672,12 +658,11 @@ impl Engine {
         self.changed();
     }
 
-    /// Gives the name and size of the file.
-    async fn fetch_audio(&self, id: EpisodeId, audio: &Audio) -> Result<(String, u64)> {
-        let part = self.part_path(id);
+    /// Gives the extension the file should have.
+    async fn fetch_audio(&self, id: EpisodeId, part: &Path, audio: &Audio) -> Result<&'static str> {
         let mut tries = 0;
         let mime = loop {
-            let before = size_of(&part).await;
+            let before = size_of(part).await;
             let (url, piece) = if audio.is_page {
                 let net = &self.0.net;
                 (
@@ -687,32 +672,26 @@ impl Engine {
             } else {
                 (Cow::Borrowed(audio.url.as_str()), None)
             };
-            let error = match self.fetch_part(id, &audio.url, &url, piece).await {
+            let error = match self.fetch_part(id, part, &audio.url, &url, piece).await {
                 Ok(mime) => break mime,
                 Err(e) => e,
             };
-            tries = if size_of(&part).await > before {
+            tries = if size_of(part).await > before {
                 1
             } else {
                 tries + 1
             };
-            if tries >= TRIES || resumable(&part, &audio.url).await.is_none() {
+            if tries >= TRIES || resumable(part, &audio.url).await.is_none() {
                 return Err(error);
             }
             log::info!("resuming a download: {error:#}");
             tokio::time::sleep(RETRY_AFTER * tries).await;
         };
-        let size = size_of(&part).await;
-        if size == 0 {
+        if size_of(part).await == 0 {
             bail!("The server sent an empty file");
         }
         let mime = audio.mime.as_deref().or(mime.as_deref());
-        let name = format!("{}.{}", id.0, extension(&audio.url, mime));
-        let _ = fs::remove_file(part.with_extension("tag")).await;
-        fs::rename(part, self.0.audio.join(&name))
-            .await
-            .context("Could not keep the file")?;
-        Ok((name, size))
+        Ok(extension(&audio.url, mime))
     }
 
     /// Fetches what is missing of the file at `url` and gives its type. `name` stays the same between tries.
@@ -720,11 +699,12 @@ impl Engine {
     async fn fetch_part(
         &self,
         id: EpisodeId,
+        part: &Path,
         name: &str,
         url: &str,
         piece: Option<u64>,
     ) -> Result<Option<String>> {
-        let (part, tag) = (self.part_path(id), self.part_path(id).with_extension("tag"));
+        let tag = tag_of(part);
         let ask = |from: u64, validator: Option<String>| {
             let mut request =
                 (self.0.net.http.get(url)).header(header::ACCEPT_ENCODING, "identity");
@@ -737,7 +717,7 @@ impl Engine {
             }
             request.send()
         };
-        let (mut size, mut validator) = match resumable(&part, name).await {
+        let (mut size, mut validator) = match resumable(part, name).await {
             Some((had, validator)) => (had, Some(validator)),
             None => (0, None),
         };
@@ -770,11 +750,12 @@ impl Engine {
                 size = 0;
             }
             let mut file = if size > 0 {
-                fs::OpenOptions::new().append(true).open(&part).await?
+                fs::OpenOptions::new().append(true).open(part).await?
             } else {
                 let strong = read(header::ETAG).filter(|etag| !etag.starts_with("W/"));
                 let _ = fs::remove_file(&tag).await;
-                let file = fs::File::create(&part).await?;
+                let mut fresh = fs::OpenOptions::new();
+                let file = fresh.write(true).truncate(true).open(part).await?;
                 if let Some(validator) = strong.or_else(|| read(header::LAST_MODIFIED)) {
                     fs::write(&tag, format!("{name}\n{validator}")).await?;
                 }
@@ -831,21 +812,17 @@ async fn size_of(path: &Path) -> u64 {
 
 /// How much of `url` a partial download has, and what tells that the file is still the same.
 async fn resumable(part: &Path, url: &str) -> Option<(u64, String)> {
-    let tag = fs::read_to_string(part.with_extension("tag")).await.ok()?;
+    let tag = fs::read_to_string(tag_of(part)).await.ok()?;
     let (from, validator) = tag.split_once('\n')?;
     let had = size_of(part).await;
     (from == url && had > 0).then(|| (had, validator.to_owned()))
 }
 
 /// Deletes the download of an episode that was played, if the settings say so.
-fn drop_played(library: &Library, audio: &Path, id: EpisodeId) {
+fn drop_played(library: &Library, id: EpisodeId) {
     let drop = || {
         if library.is_disposable(id)? {
-            let file = library.download(id)?.and_then(|d| d.file);
             library.remove_download(id)?;
-            if let Some(file) = file {
-                std::fs::remove_file(audio.join(file))?;
-            }
         }
         anyhow::Ok(())
     };

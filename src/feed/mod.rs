@@ -5,6 +5,8 @@ mod rss;
 pub mod search;
 pub mod youtube;
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, bail};
 
 use crate::store::{Audio, Chapter, NotesFormat, Source};
@@ -50,6 +52,8 @@ pub struct Feed {
     pub episodes: Vec<FeedEpisode>,
     /// Where to find it from now on, if the address given was only one of several.
     pub source: Option<Source>,
+    /// Nostr events that were taken back.
+    pub deleted: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +77,7 @@ pub struct FeedEpisode {
     pub notes_format: NotesFormat,
     /// Its date is rough and more can be known of it: for an episode there already, that stays.
     pub is_outline: bool,
+    pub event_id: Option<String>,
 }
 
 /// Whether what was typed is an address, and not words to search for.

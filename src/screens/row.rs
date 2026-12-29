@@ -2,11 +2,12 @@ use freya::{icons::lucide, prelude::*};
 
 use crate::{
     app::{Route, open},
+    downloads::DownloadState,
     engine::Engine,
     fmt,
     library::{EpisodeView, Move},
     player::{Command, Status},
-    store::{DownloadState, EpisodeId},
+    store::EpisodeId,
     ui::*,
 };
 
@@ -64,13 +65,14 @@ impl Component for EpisodeRow {
         let wide = use_wide();
         let id = self.view.episode.id;
         let unseen = !self.view.episode.seen && self.kind != ListKind::Inbox;
+        let stars = engine.library().settings().favorite_episodes;
         let texts = rect()
             .width(Size::flex(1.))
             .spacing(4.)
             .child(
                 label()
                     .font_size(15.)
-                    .color(if self.view.played {
+                    .color(if self.view.episode.played {
                         colors.dim
                     } else {
                         colors.text
@@ -81,7 +83,7 @@ impl Component for EpisodeRow {
             )
             .child(
                 line(
-                    summary(&self.view, self.kind != ListKind::Podcast),
+                    summary(&self.view, self.kind != ListKind::Podcast, stars),
                     12.,
                     colors.dim,
                 )
@@ -119,9 +121,9 @@ impl Component for EpisodeRow {
 }
 
 /// `Show · 3 Jan · 25 min left`.
-pub fn summary(view: &EpisodeView, with_podcast: bool) -> String {
+pub fn summary(view: &EpisodeView, with_podcast: bool, stars: bool) -> String {
     let mut parts = vec![];
-    if view.favorite {
+    if stars && view.episode.favorite {
         parts.push("★".into());
     }
     if with_podcast {
@@ -130,11 +132,11 @@ pub fn summary(view: &EpisodeView, with_podcast: bool) -> String {
     if view.episode.published > 0 {
         parts.push(fmt::day(view.episode.published));
     }
-    if view.played {
+    if view.episode.played {
         parts.push("Played".into());
     } else if let Some(duration) = view.duration_ms {
-        parts.push(if view.position_ms > 0 {
-            let left = duration.saturating_sub(view.position_ms);
+        parts.push(if view.episode.position_ms > 0 {
+            let left = duration.saturating_sub(view.episode.position_ms);
             format!("{} left", fmt::length(left))
         } else {
             fmt::length(duration)

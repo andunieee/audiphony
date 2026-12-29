@@ -53,8 +53,9 @@ impl Component for PodcastScreen {
                 .child(empty("This podcast is gone."));
         };
         let episodes = loaded(engine.library().episodes_of(id));
-        let global = loaded(engine.library().speed());
-        let archived = loaded(engine.library().is_archived(id));
+        let global = engine.library().settings().speed;
+        let (archived, favorite) = (podcast.archived, podcast.favorite);
+        let stars = engine.library().settings().favorite_episodes;
 
         let top = rect()
             .horizontal()
@@ -97,6 +98,12 @@ impl Component for PodcastScreen {
                     }),
             );
 
+        let star = engine.clone();
+        let favorite_button = icon_button(
+            lucide::star(),
+            if favorite { ACCENT } else { colors.text },
+            move || star.change(|library| library.change_podcast(id, |p| p.favorite = !favorite)),
+        );
         let find_button = icon_button(
             lucide::search(),
             if finding() { ACCENT } else { colors.text },
@@ -176,7 +183,7 @@ impl Component for PodcastScreen {
                 .into_element(),
                 choice(
                     "Delete downloads once played",
-                    "Favorites are kept",
+                    if stars { "Favorites are kept" } else { "" },
                     &deletions,
                     deletion,
                     move |i: usize| {
@@ -284,7 +291,11 @@ impl Component for PodcastScreen {
             .child(header(
                 podcast.title,
                 true,
-                vec![find_button.into_element(), settings_button.into_element()],
+                vec![
+                    favorite_button.into_element(),
+                    find_button.into_element(),
+                    settings_button.into_element(),
+                ],
             ))
             .child(top)
             .child(

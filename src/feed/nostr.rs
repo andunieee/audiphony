@@ -250,6 +250,7 @@ impl Reader {
             answered: !episodes.is_empty(),
             about: about.into_iter().max_by_key(relevance),
             deleted: (deletions.iter())
+                .filter(|event| event.pubkey == podcast)
                 .flat_map(|event| event.tags.find_all("e").map(|tag| tag[1].clone()))
                 .collect(),
             ..Read::default()
@@ -522,6 +523,7 @@ fn feed(
         image: link(about, "image").or(profile.picture),
         episodes,
         source: None,
+        deleted: deleted.clone(),
     }
 }
 
@@ -559,6 +561,7 @@ fn episode(event: &Event) -> Option<FeedEpisode> {
         },
         notes_format: NotesFormat::Markdown,
         is_outline: false,
+        event_id: Some(event.id.to_hex()),
     })
 }
 

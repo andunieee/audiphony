@@ -1,0 +1,198 @@
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::UNIX_EPOCH,
+};
+
+use anyhow::{Context, Result};
+
+use crate::{library::now, store::EpisodeId};
+
+const PART: &str = "part";
+const TAG: &str = "tag";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    Pending,
+    Done,
+    Failed { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Download {
+    pub state: DownloadState,
+    /// Ends in `.part` until it is done.
+    pub file: PathBuf,
+    pub size: u64,
+    pub at: u64,
+}
+
+/// The files of episodes. They are the only record of what was downloaded.
+pub struct Downloads {
+    dir: PathBuf,
+    known: Mutex<HashMap<EpisodeId, Download>>,
+}
+
+/// The name of the files of an episode, without an extension.
+pub fn name_of(podcast_key: &str, guid: &str) -> String {
+    let bytes = podcast_key.bytes().chain([0]).chain(guid.bytes());
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+pub fn tag_of(part: &Path) -> PathBuf {
+    part.with_extension(TAG)
+}
+
+impl Downloads {
+    #[cfg(test)]
+    pub fn nowhere() -> Self {
+        Self {
+            dir: "/nowhere".into(),
+            known: Mutex::default(),
+        }
+    }
+
+    /// `episodes` gives those there are by the names of their files.
+    pub fn open(
+        dir: PathBuf,
+        episodes: impl FnOnce() -> Result<HashMap<String, EpisodeId>>,
+    ) -> Result<Self> {
+        fs::create_dir_all(&dir)?;
+        let files = fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        let mut known = HashMap::<_, Download>::new();
+        let episodes = if files.is_empty() {
+            HashMap::new()
+        } else {
+            episodes()?
+        };
+        for file in files {
+            let path = file.path();
+            let text = |part: Option<&std::ffi::OsStr>| Some(part?.to_str()?.to_owned());
+            let (Some(name), Some(extension)) = (text(path.file_stem()), text(path.extension()))
+            else {
+                continue;
+            };
+            if extension == TAG {
+                continue;
+            }
+            let Some(id) = episodes.get(&name) else {
+                log::warn!("{} is of no episode", path.display());
+                continue;
+            };
+            let state = if extension == PART {
+                DownloadState::Pending
+            } else {
+                DownloadState::Done
+            };
+            if known.get(id).is_none_or(|k| k.state != DownloadState::Done) {
+                known.insert(*id, found(path, state)?);
+            }
+        }
+        let known = Mutex::new(known);
+        Ok(Self { dir, known })
+    }
+
+    pub fn get(&self, id: EpisodeId) -> Option<Download> {
+        self.known.lock().unwrap().get(&id).cloned()
+    }
+
+    /// The latest first.
+    pub fn ids(&self) -> Vec<EpisodeId> {
+        let known = self.known.lock().unwrap();
+        let mut ids: Vec<_> = known.iter().map(|(id, d)| (d.at, *id)).collect();
+        ids.sort();
+        ids.into_iter().rev().map(|(_, id)| id).collect()
+    }
+
+    pub fn pending(&self) -> Vec<EpisodeId> {
+        let known = self.known.lock().unwrap();
+        let pending = known
+            .iter()
+            .filter(|(_, d)| d.state == DownloadState::Pending);
+        pending.map(|(id, _)| *id).collect()
+    }
+
+    /// Leaves an empty file for it, so that it goes on after a restart.
+    pub fn start(&self, id: EpisodeId, name: &str) -> Result<()> {
+        let file = self.dir.join(name).with_extension(PART);
+        let mut known = self.known.lock().unwrap();
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .context("Could not keep the download")?;
+        let download = Download {
+            state: DownloadState::Pending,
+            file,
+            size: 0,
+            at: now(),
+        };
+        known.insert(id, download);
+        Ok(())
+    }
+
+    /// Makes a file that is complete the download, and gives its size.
+    pub fn finish(&self, id: EpisodeId, name: &str, extension: &str) -> Result<u64> {
+        let mut known = self.known.lock().unwrap();
+        let download = known.get_mut(&id).context("The download was cancelled")?;
+        let file = self.dir.join(name).with_extension(extension);
+        fs::rename(&download.file, &file).context("Could not keep the file")?;
+        let _ = fs::remove_file(tag_of(&download.file));
+        *download = found(file, DownloadState::Done)?;
+        Ok(download.size)
+    }
+
+    pub fn fail(&self, id: EpisodeId, reason: String) {
+        if let Some(download) = self.known.lock().unwrap().get_mut(&id) {
+            download.state = DownloadState::Failed { reason };
+        }
+    }
+
+    /// Follows an episode whose guid changed. One still on its way gets its name at the end.
+    pub fn rename(&self, id: EpisodeId, name: &str) -> Result<()> {
+        let mut known = self.known.lock().unwrap();
+        let Some(download) = known.get_mut(&id) else {
+            return Ok(());
+        };
+        if download.state == DownloadState::Pending {
+            return Ok(());
+        }
+        let extension = download.file.extension().unwrap_or_default();
+        let file = self.dir.join(name).with_extension(extension);
+        fs::rename(&download.file, &file)?;
+        let _ = fs::rename(tag_of(&download.file), tag_of(&file));
+        download.file = file;
+        Ok(())
+    }
+
+    pub fn remove(&self, id: EpisodeId) -> Result<()> {
+        let mut known = self.known.lock().unwrap();
+        if let Some(download) = known.get(&id) {
+            let _ = fs::remove_file(tag_of(&download.file));
+            match fs::remove_file(&download.file) {
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    return Err(e).context("Could not delete the download");
+                }
+                _ => known.remove(&id),
+            };
+        }
+        Ok(())
+    }
+}
+
+fn found(file: PathBuf, state: DownloadState) -> Result<Download> {
+    let meta = fs::metadata(&file)?;
+    let at = meta.modified()?.duration_since(UNIX_EPOCH);
+    Ok(Download {
+        state,
+        file,
+        size: meta.len(),
+        at: at.map_or(0, |at| at.as_secs()),
+    })
+}

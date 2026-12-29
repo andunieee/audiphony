@@ -1,6 +1,7 @@
 //! Folders of audio files on this device.
 
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     io::{BufReader, Read},
 };
@@ -103,6 +104,7 @@ fn read(place: &str, known: Option<&str>) -> Result<Fetched> {
             notes: text(tag.and_then(|tag| tag.comment()).as_deref()).unwrap_or_default(),
             notes_format: NotesFormat::Markdown,
             is_outline: false,
+            event_id: None,
         });
     }
     // Newest first, as feeds are. Of files copied together, the last by name counts as the newest.
@@ -118,6 +120,7 @@ fn read(place: &str, known: Option<&str>) -> Result<Fetched> {
         image,
         episodes,
         source: None,
+        deleted: HashSet::new(),
     };
     let validators = Validators {
         etag: Some(etag),

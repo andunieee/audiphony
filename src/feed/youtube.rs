@@ -261,6 +261,7 @@ fn feed(lists: &[Value]) -> Result<Feed> {
         image: image(&list["thumbnails"], is_channel),
         episodes,
         source: Some(source(path)),
+        deleted: HashSet::new(),
     })
 }
 
@@ -306,6 +307,7 @@ fn episode(video: &Value) -> Option<FeedEpisode> {
         notes: plain(&video["description"]),
         notes_format: NotesFormat::Html,
         is_outline: true,
+        event_id: None,
     })
 }
 

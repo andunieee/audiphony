@@ -29,7 +29,7 @@ impl Component for PlayerScreen {
         let (episode, podcast) = (now.episode, now.podcast);
         let own = loaded(engine.library().podcast(podcast)).is_some_and(|p| p.speed.is_some());
         let speed = player.speed;
-        let presets = loaded(engine.library().speed_presets());
+        let presets = engine.library().settings().speed_presets;
         let names: Vec<_> = presets.iter().map(|speed| fmt::speed(*speed)).collect();
         let picked = presets.iter().position(|preset| *preset == speed);
         let (pick, step, switch) = (engine.clone(), engine.clone(), engine.clone());

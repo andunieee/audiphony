@@ -4,10 +4,11 @@ use super::chapters::Chapters;
 use super::row::{DownloadButton, PlayButton, QueueButton, summary};
 use crate::{
     app::{Route, open},
+    downloads::DownloadState,
     engine::Engine,
     fmt,
     library::EpisodeView,
-    store::{DownloadState, EpisodeId, NotesFormat},
+    store::{EpisodeId, NotesFormat},
     system,
     ui::*,
 };
@@ -40,9 +41,10 @@ impl Component for EpisodeScreen {
             NotesFormat::Markdown => fmt::markdown_to_text(&note.text),
         });
         let podcast = view.episode.podcast.0;
-        let played = view.played;
+        let played = view.episode.played;
         let download = view.download.as_ref().map(|d| d.state.clone());
 
+        let stars = engine.library().settings().favorite_episodes;
         let top = rect()
             .horizontal()
             .width(Size::fill())
@@ -57,9 +59,9 @@ impl Component for EpisodeScreen {
                     .width(Size::flex(1.))
                     .spacing(5.)
                     .child(line(view.podcast.clone(), 15., colors.text))
-                    .child(line(summary(&view, false), 13., colors.dim)),
+                    .child(line(summary(&view, false, stars), 13., colors.dim)),
             );
-        let favorite = view.favorite;
+        let favorite = view.episode.favorite;
         let star = engine.clone();
         let mark = engine.clone();
         let remove = engine.clone();
@@ -73,11 +75,17 @@ impl Component for EpisodeScreen {
             .maybe(!view.is_local(), |el| {
                 el.child(DownloadButton { view: view.clone() })
             })
-            .child(icon_button(
-                lucide::star(),
-                if favorite { ACCENT } else { colors.dim },
-                move || star.change(|library| library.set_favorite(id, !favorite)),
-            ))
+            .maybe(stars, |el| {
+                el.child(icon_button(
+                    lucide::star(),
+                    if favorite { ACCENT } else { colors.dim },
+                    move || {
+                        star.change(|library| {
+                            library.change_episode(id, |e| e.favorite = !favorite)
+                        })
+                    },
+                ))
+            })
             .child(text_button(
                 if played {
                     "Mark as unplayed"

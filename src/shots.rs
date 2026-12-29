@@ -46,9 +46,11 @@ fn feed(title: &str, count: u64) -> Feed {
                 notes: "<p>In this episode we talk about examples.</p><ul><li>One</li><li>Two &amp; three</li></ul>".into(),
                 notes_format: NotesFormat::Html,
                 is_outline: false,
+                event_id: None,
             })
             .collect(),
         source: None,
+        deleted: Default::default(),
     }
 }
 
@@ -69,12 +71,12 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
     for id in &episodes[5..9] {
         library.enqueue(*id, false)?;
     }
-    for id in &episodes[5..8] {
-        library.start_download(*id)?;
+    for (i, size) in [(5, 48_000_000), (7, 52_000_000)] {
+        library.start_download(episodes[i])?;
+        let part = library.download(episodes[i]).unwrap().file;
+        std::fs::File::create(part)?.set_len(size)?;
+        library.finish_download(episodes[i], "mp3")?;
     }
-    library.end_download(episodes[5], Ok(("5.mp3".into(), 48_000_000)))?;
-    library.end_download(episodes[6], Err("The server sent a page".into()))?;
-    library.end_download(episodes[7], Ok(("7.mp3".into(), 52_000_000)))?;
     library.add_log(
         LogKind::Feed,
         "Example Hour".into(),
@@ -87,7 +89,8 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
         "The server sent a page".into(),
         false,
     )?;
-    library.set_favorite(episodes[4], true)?;
+    library.change_episode(episodes[4], |e| e.favorite = true)?;
+    library.change_podcast(id, |p| p.favorite = true)?;
     library.finish(episodes[10])?;
     library.save_progress(episodes[9], 12 * 60_000, None)?;
     library.set_current(Some(episodes[9]))?;
@@ -99,8 +102,12 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
 fn shots() {
     let dir = std::env::temp_dir().join(format!("podmaster-shots-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let id = fill(&Library::open(&dir.join("podmaster.redb")).unwrap()).unwrap();
+    let id = fill(&Library::open(&dir).unwrap()).unwrap();
     let engine = Engine::start(&dir).unwrap();
+    let failed = engine.library().episodes_of(id).unwrap()[6].episode.id;
+    engine.library().start_download(failed).unwrap();
+    let reason = "The server sent a page".into();
+    engine.library().fail_download(failed, reason);
     let old = Source::Rss {
         url: "https://example.com/old".into(),
     };

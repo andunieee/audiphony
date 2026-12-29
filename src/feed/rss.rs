@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{StatusCode, header};
@@ -45,6 +47,7 @@ pub fn parse(bytes: &[u8]) -> Result<Feed> {
         image: image.and_then(text),
         episodes: channel.items().iter().filter_map(episode).collect(),
         source: None,
+        deleted: HashSet::new(),
     })
 }
 
@@ -87,6 +90,7 @@ fn episode(item: &rss::Item) -> Option<FeedEpisode> {
         notes: notes.to_owned(),
         notes_format: NotesFormat::Html,
         is_outline: false,
+        event_id: None,
     })
 }
 

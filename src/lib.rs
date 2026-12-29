@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod app;
+mod downloads;
 mod engine;
 mod feed;
 mod fmt;
@@ -10,6 +11,7 @@ mod player;
 mod screens;
 #[cfg(test)]
 mod shots;
+mod state;
 mod store;
 mod system;
 mod ui;

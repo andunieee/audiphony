@@ -17,8 +17,8 @@ impl Component for Chapters {
             let engine = engine.clone();
             move |id| engine.load_chapters(*id)
         });
-        let chapters = loaded(engine.library().chapters(id))
-            .map(|list| list.chapters)
+        let chapters = loaded(engine.library().episode(id))
+            .map(|view| view.episode.chapters)
             .unwrap_or_default();
         let player = use_consume::<Playing>().0;
         let player = player.read();

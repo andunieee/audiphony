@@ -16,7 +16,7 @@ impl Component for PodcastsScreen {
         let wide = use_wide();
         let mut podcasts = loaded(engine.library().podcasts());
         let all = podcasts.len();
-        podcasts.retain(|view| !view.archived);
+        podcasts.retain(|view| !view.podcast.archived);
         let archived = all - podcasts.len();
         let mut buttons = vec![
             icon_button(lucide::search(), colors().text, || open(Route::Episodes)).into_element(),
@@ -56,7 +56,7 @@ impl Component for ArchivedScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let mut podcasts = loaded(engine.library().podcasts());
-        podcasts.retain(|view| view.archived);
+        podcasts.retain(|view| view.podcast.archived);
         let content = if podcasts.is_empty() {
             empty("No archived podcasts.").into_element()
         } else {
@@ -115,6 +115,11 @@ impl Component for PodcastRow {
             Some(error) => (error.clone(), colors.error),
             None => (podcast.author.clone().unwrap_or_default(), colors.dim),
         };
+        let title = if podcast.favorite {
+            format!("★ {}", podcast.title)
+        } else {
+            podcast.title.clone()
+        };
         rect()
             .horizontal()
             .expanded()
@@ -129,7 +134,7 @@ impl Component for PodcastRow {
                 rect()
                     .width(Size::flex(1.))
                     .spacing(4.)
-                    .child(line(podcast.title.clone(), 16., colors.text))
+                    .child(line(title, 16., colors.text))
                     .child(line(detail, 13., color)),
             )
             .maybe(self.view.unseen > 0, |el| {

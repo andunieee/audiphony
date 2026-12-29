@@ -59,7 +59,6 @@ fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
     let player = Player::with(
         Surroundings {
             library: library.clone(),
-            audio_dir: "/nowhere".into(),
             cover: Box::new(|_| None),
             changed: Box::new(|| {}),
             played: Box::new(|_| {}),
@@ -103,7 +102,12 @@ impl Setup {
     }
 
     fn position(&self, id: EpisodeId) -> u64 {
-        self.library.episode(id).unwrap().unwrap().position_ms
+        self.library
+            .episode(id)
+            .unwrap()
+            .unwrap()
+            .episode
+            .position_ms
     }
 }
 
@@ -116,12 +120,12 @@ fn goes_on_with_the_queue() {
     assert_eq!(s.state().status, Status::Playing);
     s.tell(Update::Ended);
     assert_eq!(s.playing(), Some(s.ids[1]));
-    assert!(s.library.episode(s.ids[0]).unwrap().unwrap().played);
-    assert!(s.library.queue_ids().unwrap().is_empty());
+    assert!(s.library.episode(s.ids[0]).unwrap().unwrap().episode.played);
+    assert!(s.library.queue_ids().is_empty());
     s.tell(Update::Loaded);
     s.tell(Update::Ended);
     assert_eq!(s.state().status, Status::Idle);
-    assert_eq!(s.library.current().unwrap(), None);
+    assert_eq!(s.library.current(), None);
 }
 
 #[test]
@@ -240,7 +244,7 @@ fn sleeps_at_the_end_of_the_episode() {
     s.tell(Update::Ended);
     let state = s.state();
     assert_eq!((state.status, state.sleep), (Status::Idle, None));
-    assert_eq!(s.library.queue_ids().unwrap(), [s.ids[1]]);
+    assert_eq!(s.library.queue_ids(), [s.ids[1]]);
     s.player.send(Command::Toggle);
     assert_eq!(s.playing(), Some(s.ids[1]));
 }
@@ -271,7 +275,7 @@ fn leaving_near_the_end_counts_as_played() {
         s.state();
         s.player.send(Command::Stop);
         s.state();
-        s.library.episode(id).unwrap().unwrap().played
+        s.library.episode(id).unwrap().unwrap().episode.played
     };
     assert!(!leave_at(s.ids[0], 500_000));
     assert!(leave_at(s.ids[1], 580_000));
@@ -286,7 +290,7 @@ fn goes_back_a_little_after_a_long_pause() {
     let s = setup(|library, ids| {
         library.save_progress(ids[0], 100_000, None).unwrap();
         library
-            .change_listen(ids[0], |listen| listen.last_at -= 7_200)
+            .change_episode(ids[0], |episode| episode.listened_at -= 7_200)
             .unwrap();
         library.save_progress(ids[1], 100_000, None).unwrap();
     });

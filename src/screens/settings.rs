@@ -1,6 +1,6 @@
 use freya::prelude::*;
 
-use crate::{engine::Engine, fmt, store::Setting, system, ui::*};
+use crate::{engine::Engine, fmt, state::Settings, system, ui::*};
 
 const ENDINGS: [(u16, &str); 5] = [
     (0, "Off"),
@@ -16,7 +16,7 @@ pub struct SettingsScreen;
 impl Component for SettingsScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        let settings = loaded(engine.library().settings());
+        let settings = engine.library().settings();
         let ending = ENDINGS
             .iter()
             .position(|(secs, _)| *secs == settings.played_left_secs);
@@ -62,10 +62,23 @@ impl Component for SettingsScreen {
             .into_element(),
             setting(
                 "Delete downloads once played",
-                "Favorites are kept",
+                if settings.favorite_episodes {
+                    "Favorites are kept"
+                } else {
+                    ""
+                },
                 toggle(
                     settings.delete_played,
                     set(&engine, |s, on| s.delete_played = on),
+                ),
+            )
+            .into_element(),
+            setting(
+                "Favorite episodes",
+                "Shows a star on each episode to mark it with",
+                toggle(
+                    settings.favorite_episodes,
+                    set(&engine, |s, on| s.favorite_episodes = on),
                 ),
             )
             .into_element(),
@@ -76,7 +89,7 @@ impl Component for SettingsScreen {
                 "Notify of new episodes",
                 "Checked about every hour",
                 toggle(settings.notify, {
-                    let set = set(&engine, |s: &mut Setting, on| s.notify = on);
+                    let set = set(&engine, |s: &mut Settings, on| s.notify = on);
                     move |on| {
                         set(on);
                         if on {
@@ -108,7 +121,7 @@ impl Component for SpeedPresets {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let speed = use_state(|| 175);
-        let presets = loaded(engine.library().speed_presets());
+        let presets = engine.library().settings().speed_presets;
         let names: Vec<_> = presets.iter().map(|speed| fmt::speed(*speed)).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let adder = engine.clone();
@@ -134,7 +147,7 @@ impl Component for SpeedPresets {
 
 fn set<T: 'static>(
     engine: &Engine,
-    set: fn(&mut Setting, T),
+    set: fn(&mut Settings, T),
 ) -> impl Fn(T) + Clone + 'static + use<T> {
     let engine = engine.clone();
     move |value| engine.change(|library| library.change_settings(|s| set(s, value)))

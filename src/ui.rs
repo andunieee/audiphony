@@ -484,7 +484,7 @@ pub fn speed_button(engine: &Engine, player: &PlayerState) -> Rect {
             e.stop_propagation();
             let Some(podcast) = podcast else { return };
             engine.change(|library| {
-                let presets = library.speed_presets()?;
+                let presets = library.settings().speed_presets;
                 let faster = presets.iter().find(|preset| **preset > speed);
                 match faster.or(presets.first()) {
                     Some(next) => library.change_speed(podcast, *next),
@@ -511,7 +511,7 @@ pub fn command_button(
 /// Skips back or forward by what the settings say, which it shows.
 pub fn skip_button(engine: &Engine, back: bool, size: f32) -> Rect {
     let colors = colors();
-    let settings = loaded(engine.library().settings());
+    let settings = engine.library().settings();
     let (glyph, secs) = if back {
         (lucide::rotate_ccw(), settings.back_secs)
     } else {

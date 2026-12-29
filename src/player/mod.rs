@@ -14,6 +14,7 @@ use anyhow::Result;
 use tokio::sync::watch;
 
 use crate::{
+    downloads::DownloadState,
     library::{Library, now},
     store::*,
 };
@@ -144,7 +145,6 @@ pub type OnFound = Box<dyn FnOnce(Result<String, String>) + Send>;
 /// Where the player finds files and whom it tells that the library changed.
 pub struct Surroundings {
     pub library: Arc<Library>,
-    pub audio_dir: PathBuf,
     pub cover: Box<dyn Fn(&str) -> Option<PathBuf> + Send>,
     pub changed: Box<dyn Fn() + Send>,
     pub played: Box<dyn Fn(EpisodeId) + Send>,
@@ -336,7 +336,7 @@ impl Worker {
                 Ok(())
             }
             Command::Back | Command::Forward => {
-                let settings = self.around.library.settings()?;
+                let settings = self.around.library.settings();
                 let at = self.state.position_ms;
                 self.seek(if matches!(command, Command::Back) {
                     at.saturating_sub(u64::from(settings.back_secs) * 1000)
@@ -377,8 +377,8 @@ impl Worker {
     }
 
     fn restore(&mut self) -> Result<()> {
-        self.state.speed = self.around.library.speed()?;
-        if let Some(id) = self.around.library.current()? {
+        self.state.speed = self.around.library.settings().speed;
+        if let Some(id) = self.around.library.current() {
             self.set_now(id)?;
         }
         Ok(())
@@ -391,19 +391,19 @@ impl Worker {
             return Ok(false);
         };
         self.sources = view.episode.audio.into();
-        let file = view.download.and_then(|d| d.file);
-        if let Some(path) = file.map(|file| self.around.audio_dir.join(file))
-            && path.is_file()
+        if let Some(download) = view.download
+            && download.state == DownloadState::Done
+            && download.file.is_file()
         {
             self.sources.push_front(Audio {
-                url: path.to_string_lossy().into_owned(),
+                url: download.file.to_string_lossy().into_owned(),
                 mime: None,
                 is_page: false,
             });
         }
         let podcast = library.podcast(view.episode.podcast)?;
         self.boost_db = podcast.map_or(0, |p| p.boost_db);
-        self.paused_at = view.listened_at;
+        self.paused_at = view.episode.listened_at;
         self.state = PlayerState {
             speed: library.speed_of(view.episode.podcast)?,
             sleep: self.state.sleep,
@@ -415,7 +415,7 @@ impl Worker {
                 cover: view.cover,
             }),
             status: Status::Paused,
-            position_ms: view.position_ms,
+            position_ms: view.episode.position_ms,
             duration_ms: view.duration_ms,
             error: None,
         };
@@ -449,7 +449,7 @@ impl Worker {
             return Ok(());
         };
         let position = self.state.position_ms;
-        let slack = u64::from(self.around.library.settings()?.played_left_secs) * 1000;
+        let slack = u64::from(self.around.library.settings().played_left_secs) * 1000;
         if slack > 0 && position > duration / 2 && duration - position.min(duration) <= slack {
             self.around.library.finish(id)?;
             (self.around.played)(id);
@@ -460,7 +460,7 @@ impl Worker {
     /// The longer it was paused, the further back.
     fn resume_from(&self) -> Result<u64> {
         let back = match now().saturating_sub(self.paused_at) {
-            _ if !self.around.library.settings()?.rewind => 0,
+            _ if !self.around.library.settings().rewind => 0,
             0..=60 => 0,
             61..=3_600 => 3_000,
             3_601..=86_400 => 10_000,
@@ -564,7 +564,7 @@ impl Worker {
     }
 
     fn next(&mut self) -> Result<()> {
-        match self.around.library.queue_ids()?.first() {
+        match self.around.library.queue_ids().first() {
             Some(id) => self.play(*id),
             None => Ok(()),
         }
@@ -634,12 +634,12 @@ impl Worker {
     fn reload(&mut self) -> Result<()> {
         let library = &self.around.library;
         let Some(now) = &self.state.now else {
-            self.state.speed = library.speed()?;
+            self.state.speed = library.settings().speed;
             return Ok(());
         };
         if library.episode(now.episode)?.is_none() {
             self.clear();
-            self.state.speed = self.around.library.speed()?;
+            self.state.speed = self.around.library.settings().speed;
             return Ok(());
         }
         let speed = library.speed_of(now.podcast)?;
@@ -702,7 +702,7 @@ impl Worker {
         }
         self.around.library.finish(id)?;
         let goes_on = self.state.sleep != Some(Sleep::EpisodeEnd)
-            && !self.around.library.queue_ids()?.is_empty();
+            && !self.around.library.queue_ids().is_empty();
         // Android may not let it start again once it stopped.
         if goes_on {
             self.forget();

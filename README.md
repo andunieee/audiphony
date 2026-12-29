@@ -15,7 +15,8 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Folders of audio files as podcasts, played in place
 - Search by name on Apple Podcasts, fyyd and nostr, or add by address
 - Streaming, and downloads that resume
-- Inbox, queue, favorites and history
+- Inbox, queue and history
+- Favorite podcasts come first, and episodes can be favorites too if you turn that on
 - Archive podcasts to hide them and stop checking them, without losing their history or downloads
 - Chapters and a sleep timer
 - Speed and volume boost, for all podcasts or each one, and speed presets to switch between
