@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 mod android;
+pub mod antennapod;
 mod app;
 mod downloads;
 mod engine;

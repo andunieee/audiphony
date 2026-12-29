@@ -226,28 +226,77 @@ impl Library {
             }
             let podcast = tx.podcasts().create(|id| Podcast {
                 id,
-                key,
-                source,
                 title: feed.title.clone(),
                 author: feed.author.clone(),
                 description: feed.description.clone(),
                 website: feed.website.clone(),
                 image: feed.image.clone(),
-                speed: None,
-                boost_db: 0,
-                arrivals: Arrivals::Inbox,
-                delete_played: None,
-                sort: Sort::Newest,
-                favorite: false,
-                archived: false,
-                added_at: now(),
-                checked_at: now(),
-                error: None,
                 etag: validators.etag,
                 last_modified: validators.last_modified,
+                ..blank_podcast(source)
             })?;
             merge_episodes(tx, podcast.id, feed, None)?;
             Ok(podcast.id)
+        })
+    }
+
+    /// Takes in a podcast from another app, with its episodes and their notes.
+    /// Of what is here already, only the progress changes, where theirs is the latest.
+    /// Gives the id each episode has here.
+    pub fn take_in(
+        &self,
+        podcast: Podcast,
+        episodes: Vec<(Episode, String)>,
+    ) -> Result<Vec<EpisodeId>> {
+        self.db.write(|tx| {
+            let podcast = match tx.podcasts().by_key(podcast.key.clone())? {
+                Some(old) => old.id,
+                None => tx.podcasts().create(|id| Podcast { id, ..podcast })?.id,
+            };
+            let (mut by_guid, mut by_audio) = (HashMap::new(), HashMap::new());
+            for episode in tx.episodes().by_podcast(podcast)? {
+                by_audio.extend(episode.audio.iter().map(|a| (a.url.clone(), episode.id)));
+                by_guid.insert(episode.guid, episode.id);
+            }
+            let mut ids = vec![];
+            for (theirs, notes) in episodes {
+                let mut audio = theirs.audio.iter();
+                let known = (by_guid.get(&theirs.guid))
+                    .or_else(|| audio.find_map(|audio| by_audio.get(&audio.url)));
+                if let Some(id) = known.copied() {
+                    if let Some(ours) = tx.episodes().get(id)? {
+                        tx.episodes().update(&merge_progress(ours, &theirs))?;
+                    }
+                    ids.push(id);
+                    continue;
+                }
+                let new = tx.episodes().create(|id| Episode {
+                    id,
+                    podcast,
+                    ..theirs
+                })?;
+                tx.notes().create(|id| Note {
+                    id,
+                    episode: new.id,
+                    format: NotesFormat::Html,
+                    text: notes,
+                })?;
+                by_audio.extend(new.audio.into_iter().map(|a| (a.url, new.id)));
+                by_guid.insert(new.guid, new.id);
+                ids.push(new.id);
+            }
+            Ok(ids)
+        })
+    }
+
+    /// Puts episodes last in the queue, but for those in it already.
+    pub fn extend_queue(&self, ids: Vec<EpisodeId>) -> Result<()> {
+        self.state.change(|s| {
+            for id in ids {
+                if !s.queue.contains(&id) {
+                    s.queue.push(id);
+                }
+            }
         })
     }
 
@@ -677,6 +726,21 @@ fn see(tx: &WriteTx, id: EpisodeId) -> Result<()> {
     Ok(())
 }
 
+fn merge_progress(ours: Episode, theirs: &Episode) -> Episode {
+    let mut merged = Episode {
+        seen: ours.seen || theirs.seen,
+        favorite: ours.favorite || theirs.favorite,
+        played: ours.played || theirs.played,
+        ..ours
+    };
+    if theirs.listened_at > merged.listened_at {
+        merged.listened_at = theirs.listened_at;
+        merged.position_ms = theirs.position_ms;
+        merged.real_duration_ms = theirs.real_duration_ms;
+    }
+    merged
+}
+
 fn change_podcast(tx: &WriteTx, id: PodcastId, change: impl FnOnce(&mut Podcast)) -> Result<()> {
     if let Some(mut podcast) = tx.podcasts().get(id)? {
         change(&mut podcast);
@@ -744,7 +808,7 @@ fn merge_episodes(
             None => {
                 let news = is_news(item.published);
                 let new = tx.episodes().create(|id| {
-                    let mut new = from_feed(item, blank(id, podcast));
+                    let mut new = from_feed(item, blank_episode(id, podcast));
                     new.seen = !news || arrivals != Some(Arrivals::Inbox);
                     set_feed_chapters(&mut new, item.chapters.as_ref());
                     new
@@ -781,7 +845,32 @@ fn merge_episodes(
     Ok(Merged { added, renamed })
 }
 
-fn blank(id: EpisodeId, podcast: PodcastId) -> Episode {
+pub fn blank_podcast(source: Source) -> Podcast {
+    Podcast {
+        id: PodcastId(0),
+        key: source.key(),
+        source,
+        title: String::new(),
+        author: None,
+        description: String::new(),
+        website: None,
+        image: None,
+        speed: None,
+        boost_db: 0,
+        arrivals: Arrivals::Inbox,
+        delete_played: None,
+        sort: Sort::Newest,
+        favorite: false,
+        archived: false,
+        added_at: now(),
+        checked_at: now(),
+        error: None,
+        etag: None,
+        last_modified: None,
+    }
+}
+
+pub fn blank_episode(id: EpisodeId, podcast: PodcastId) -> Episode {
     Episode {
         id,
         podcast,
@@ -824,6 +913,8 @@ fn set_feed_chapters(episode: &mut Episode, chapters: Option<&FeedChapters>) {
         Some(FeedChapters::At(url)) if episode.chapters_url.as_ref() == Some(url) => return,
         Some(FeedChapters::At(url)) => (Some(url.clone()), vec![]),
         Some(FeedChapters::Here(chapters)) => (None, chapters.clone()),
+        // They can be from elsewhere.
+        None if episode.chapters_url.is_none() => return,
         None => (None, vec![]),
     };
     episode.chapters_url = url;

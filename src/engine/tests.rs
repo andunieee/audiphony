@@ -100,7 +100,7 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn wait(what: &str, done: impl Fn() -> bool) {
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..200 {
         if done() {
             return;
@@ -467,4 +467,32 @@ fn follows_a_folder() {
     rt.block_on(engine.refresh_one(podcast()));
     assert!(podcast().error.is_some());
     assert_eq!(guids().len(), 2);
+}
+
+#[test]
+fn imports_from_antennapod() {
+    let dir = temp_dir("antennapod");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    crate::library::tests::subscribe(&Library::open(&old).unwrap(), &["a", "b"]);
+    let backup = dir.join("backup.db");
+    antennapod::export_from(&old, &backup).unwrap();
+
+    let engine = Engine::start(&new).unwrap();
+    let mut notices = engine.notices();
+    let mut told = |start: &str| {
+        wait(start, || {
+            let notice = notices.try_recv();
+            notice.is_ok_and(|notice| notice.text.starts_with(start))
+        });
+    };
+    engine.import_antennapod(backup.clone(), true);
+    told("Imported 1 podcast, 2 episodes");
+    assert!(!backup.exists());
+    assert_eq!(engine.library().all_episodes().unwrap().len(), 2);
+    std::fs::write(&backup, "something else").unwrap();
+    engine.import_antennapod(backup.clone(), false);
+    told("That is not an AntennaPod database");
+    assert!(backup.exists());
+    let _ = std::fs::remove_dir_all(dir);
 }

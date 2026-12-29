@@ -19,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-    USER_AGENT,
+    USER_AGENT, antennapod,
     downloads::tag_of,
     feed::{
         Fetched, Net, Validators, folder, opml, parse_chapters,
@@ -246,6 +246,9 @@ impl Engine {
         let (id, archived) = (podcast.id, podcast.archived);
         if archived {
             self.library().restore(id)?;
+        }
+        // Choosing a folder again is what gives access to it.
+        if archived || source.is_folder() {
             self.check_again(id).await;
         }
         Ok(Some((id, archived)))
@@ -312,6 +315,35 @@ impl Engine {
             engine.notice(text, failed > 0);
             engine.changed();
             engine.fetch_covers().await;
+        });
+    }
+
+    /// Takes in a database that AntennaPod exported, and deletes it if it is only a copy.
+    pub fn import_antennapod(&self, backup: PathBuf, is_copy: bool) {
+        self.notice("Importing from AntennaPod…", false);
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            let (importer, file) = (engine.clone(), backup.clone());
+            let import = move || antennapod::import(&file, importer.library());
+            let result = tokio::task::spawn_blocking(import).await;
+            if is_copy {
+                let _ = fs::remove_file(&backup).await;
+            }
+            engine.changed();
+            match result.map_err(Into::into).flatten() {
+                Ok(report) => {
+                    for (title, reason) in &report.left_out {
+                        engine.log(LogKind::Feed, title.clone(), reason.clone(), false);
+                    }
+                    let mut text = format!("Imported {report}");
+                    if !report.left_out.is_empty() {
+                        text += ". Some was left out: see the log in Downloads";
+                    }
+                    engine.notice(text, false);
+                    engine.fetch_covers().await;
+                }
+                Err(e) => engine.notice(format!("{e:#}"), true),
+            }
         });
     }
 

@@ -5,6 +5,7 @@ edition = "2024"
 description = "A podcast player for desktop and Android"
 license = "AGPL-3.0-or-later"
 publish = false
+default-run = "podmaster"
 
 [lib]
 name = "podmaster"
@@ -14,6 +15,10 @@ crate-type = ["cdylib", "rlib"]
 [[bin]]
 name = "podmaster"
 path = "src/main.rs"
+
+[[bin]]
+name = "podmaster-antennapod"
+path = "src/antennapod/main.rs"
 
 [dependencies]
 freya = { version = "0.6.0-alpha.5", features = ["router", "icons-lucide", "engine"] }
@@ -26,6 +31,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 rss = "2.1"
 jiff = "1.1"
+rusqlite = { version = "0.42", features = ["bundled"] }
 html-escape = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 async-io = "2"

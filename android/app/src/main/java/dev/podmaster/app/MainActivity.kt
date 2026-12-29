@@ -19,12 +19,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
 
 private const val PICK_FILE = 1
 private const val SAVE_FILE = 2
 private const val PICK_FOLDER = 3
+private const val PICK_COPY = 4
 private const val MAX_FILE_BYTES = 16 * 1024 * 1024
 
 /** The `player*` methods and [leave] are called from Rust. */
@@ -176,6 +178,10 @@ class MainActivity : NativeActivity() {
         ask(PICK_FILE, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
     }
 
+    fun pickCopy() = runOnUiThread {
+        ask(PICK_COPY, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+    }
+
     fun pickFolder() = runOnUiThread {
         ask(PICK_FOLDER, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
     }
@@ -211,6 +217,7 @@ class MainActivity : NativeActivity() {
                 val answer = when (requestCode) {
                     SAVE_FILE -> write(uri, text)
                     PICK_FOLDER -> keep(uri)
+                    PICK_COPY -> copy(uri)
                     else -> read(uri)
                 }
                 nativeFileDone(true, answer)
@@ -223,6 +230,12 @@ class MainActivity : NativeActivity() {
     private fun keep(folder: Uri): String {
         contentResolver.takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         return folder.toString()
+    }
+
+    private fun copy(uri: Uri): String {
+        val file = File(cacheDir, "picked")
+        contentResolver.openInputStream(uri)!!.use { from -> file.outputStream().use { from.copyTo(it) } }
+        return file.path
     }
 
     private fun write(uri: Uri, text: String): String {

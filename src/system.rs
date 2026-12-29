@@ -1,5 +1,7 @@
 //! What the system does for the app: open links, share, read and write files.
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 
 fn is_web(url: &str) -> bool {
@@ -13,7 +15,7 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub use platform::{pick_folder, pick_text, save_text, share};
+pub use platform::{pick_copy, pick_folder, pick_text, save_text, share};
 
 #[cfg(not(target_os = "android"))]
 mod platform {
@@ -41,6 +43,15 @@ mod platform {
             .pick_file()
             .await?;
         Some(Ok(String::from_utf8_lossy(&file.read().await).into_owned()))
+    }
+
+    /// The path of a file, and whether it is a copy to delete. None if the user picks none.
+    pub async fn pick_copy() -> Option<Result<(PathBuf, bool)>> {
+        let file = rfd::AsyncFileDialog::new()
+            .set_title("Choose an AntennaPod database")
+            .pick_file()
+            .await?;
+        Some(Ok((file.path().to_owned(), false)))
     }
 
     /// None if the user picks no folder.
@@ -113,6 +124,14 @@ mod platform {
         let answer = wait();
         crate::android::call_activity(jni_str!("pickFile"));
         Some(answer.await.ok()??.map_err(anyhow::Error::msg))
+    }
+
+    /// The path of a file, and whether it is a copy to delete. None if the user picks none.
+    pub async fn pick_copy() -> Option<Result<(PathBuf, bool)>> {
+        let answer = wait();
+        crate::android::call_activity(jni_str!("pickCopy"));
+        let path = answer.await.ok()??;
+        Some(path.map(|p| (p.into(), true)).map_err(anyhow::Error::msg))
     }
 
     /// None if the user picks no folder.

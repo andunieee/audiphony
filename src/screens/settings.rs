@@ -101,6 +101,7 @@ impl Component for SettingsScreen {
             .into_element(),
         );
         content.push(subscriptions(&engine).into_element());
+        content.push(antennapod(&engine).into_element());
         rect()
             .expanded()
             .content(Content::flex())
@@ -200,4 +201,22 @@ fn subscriptions(engine: &Engine) -> Rect {
                 .child(text_button("Import", false, import))
                 .child(text_button("Export", false, export)),
         )
+}
+
+fn antennapod(engine: &Engine) -> Rect {
+    let engine = engine.clone();
+    setting(
+        "AntennaPod",
+        "Brings podcasts, progress, queue and favorites from a database it exported",
+        text_button("Import", false, move || {
+            let engine = engine.clone();
+            spawn(async move {
+                match system::pick_copy().await {
+                    Some(Ok((path, is_copy))) => engine.import_antennapod(path, is_copy),
+                    Some(Err(e)) => engine.notice(format!("{e:#}"), true),
+                    None => {}
+                }
+            });
+        }),
+    )
 }

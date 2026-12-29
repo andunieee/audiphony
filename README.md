@@ -17,6 +17,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Streaming, and downloads that resume
 - Inbox, queue that you reorder by dragging, and history
 - Favorite podcasts come first, and episodes can be favorites too if you turn that on
+- Import everything from AntennaPod
 - Archive podcasts to hide them and stop checking them, without losing their history or downloads
 - Chapters and a sleep timer
 - Speed and volume boost, for all podcasts or each one, and speed presets to switch between
@@ -42,6 +43,19 @@ On the desktop, YouTube podcasts also need [yt-dlp](https://github.com/yt-dlp/yt
 carries it.
 
 Data lives in `~/.local/share/podmaster` (`%LOCALAPPDATA%\podmaster-data` on Windows), or wherever `PODMASTER_HOME` says.
+
+## Coming from AntennaPod
+
+Export its database (Settings → Import/Export → Database export), then import that file in Podmaster's settings. It
+brings the podcasts, archived ones too, with their speeds, episodes, progress, history, queue and favorites. Downloads
+have to be downloaded again, and folders on the phone chosen again.
+
+`podmaster-antennapod` does the same from the command line, and the other way around:
+
+```sh
+cargo run --bin podmaster-antennapod import AntennaPodBackup.db ~/.local/share/podmaster
+cargo run --bin podmaster-antennapod export ~/.local/share/podmaster backup.db
+```
 
 ## Build
 
