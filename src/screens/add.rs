@@ -56,7 +56,7 @@ impl Component for AddScreen {
             label()
                 .font_size(14.)
                 .color(colors.dim)
-                .text("Search Apple Podcasts and fyyd, or paste the address of an RSS feed.")
+                .text("Search Apple Podcasts, fyyd and nostr, or paste the address of an RSS feed or an npub.")
                 .into_element(),
             Input::new(input)
                 .placeholder("Name or https://example.com/feed.xml")

@@ -111,7 +111,7 @@ fn text(s: &str) -> Option<String> {
 }
 
 /// `3661`, `61:01` or `1:01:01`.
-fn duration_ms(s: &str) -> Option<u64> {
+pub fn duration_ms(s: &str) -> Option<u64> {
     clock_ms(s).filter(|ms| *ms >= 1000)
 }
 

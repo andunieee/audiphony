@@ -20,7 +20,7 @@ use tokio::{
 use crate::{
     USER_AGENT,
     feed::{
-        Fetched, Validators, opml, parse_chapters,
+        Fetched, Net, Validators, opml, parse_chapters,
         search::{self, Found},
     },
     library::{Library, now},
@@ -56,7 +56,7 @@ pub struct Engine(Arc<Inner>);
 struct Inner {
     rt: &'static Runtime,
     library: Arc<Library>,
-    http: reqwest::Client,
+    net: Net,
     covers: PathBuf,
     /// Covers of search results, dropped at the next start.
     previews: PathBuf,
@@ -114,7 +114,7 @@ impl Engine {
         let engine = Self(Arc::new(Inner {
             rt,
             library,
-            http: http_client()?,
+            net: Net::new(http_client()?),
             covers,
             previews,
             audio,
@@ -224,7 +224,7 @@ impl Engine {
         if let Some(podcast) = self.library().podcast_with_key(&source.key())? {
             return Ok((podcast.id, false));
         }
-        let fetched = source.fetch(&self.0.http, &Validators::default()).await?;
+        let fetched = source.fetch(&self.0.net, &Validators::default()).await?;
         let Fetched::Feed(feed, validators) = fetched else {
             bail!("The server sent no feed");
         };
@@ -279,19 +279,19 @@ impl Engine {
     /// The subscriptions as an OPML file.
     pub fn export(&self) -> Result<String> {
         let podcasts = self.library().podcasts()?;
-        Ok(opml::write(podcasts.iter().filter_map(
-            |view| match &view.podcast.source {
-                Source::Rss { url } => Some((view.podcast.title.as_str(), url.as_str())),
-                Source::Nostr { .. } => None,
-            },
-        )))
+        let feeds: Vec<_> = (podcasts.iter())
+            .map(|view| (view.podcast.title.as_str(), view.podcast.source.address()))
+            .collect();
+        Ok(opml::write(
+            feeds.iter().map(|(title, url)| (*title, url.as_str())),
+        ))
     }
 
     /// Looks for podcasts in public directories.
     pub async fn search(&self, words: String) -> Result<Vec<Found>> {
         let engine = self.clone();
         let task = self.0.rt.spawn(async move {
-            let found = search::search(&engine.0.http, &words).await?;
+            let found = search::search(&engine.0.net, &words).await?;
             let images: Vec<_> = found.iter().filter_map(|f| f.image.clone()).collect();
             let previews = engine.clone();
             tokio::spawn(async move { previews.fetch_previews(images).await });
@@ -333,7 +333,14 @@ impl Engine {
         let engine = self.clone();
         self.0.rt.spawn(async move {
             let fetch = async {
-                let response = engine.0.http.get(&url).send().await?.error_for_status()?;
+                let response = engine
+                    .0
+                    .net
+                    .http
+                    .get(&url)
+                    .send()
+                    .await?
+                    .error_for_status()?;
                 let chapters = parse_chapters(&response.bytes().await?)?;
                 engine.library().set_chapters(list.id, chapters)
             };
@@ -447,7 +454,7 @@ impl Engine {
             etag: podcast.etag.clone(),
             last_modified: podcast.last_modified.clone(),
         };
-        match podcast.source.fetch(&self.0.http, &known).await? {
+        match podcast.source.fetch(&self.0.net, &known).await? {
             Fetched::NotModified => {
                 self.library().set_checked(podcast.id, None)?;
                 Ok(vec![])
@@ -478,7 +485,7 @@ impl Engine {
     }
 
     async fn fetch_cover(&self, dir: &Path, url: &str) -> Result<()> {
-        let mut response = self.0.http.get(url).send().await?.error_for_status()?;
+        let mut response = self.0.net.http.get(url).send().await?.error_for_status()?;
         let mut bytes = vec![];
         while let Some(chunk) = response.chunk().await? {
             bytes.extend_from_slice(&chunk);
@@ -624,7 +631,8 @@ impl Engine {
     async fn fetch_part(&self, id: EpisodeId, url: &str) -> Result<Option<String>> {
         let (part, tag) = (self.part_path(id), self.part_path(id).with_extension("tag"));
         let ask = |range: Option<(u64, String)>| {
-            let mut request = (self.0.http.get(url)).header(header::ACCEPT_ENCODING, "identity");
+            let mut request =
+                (self.0.net.http.get(url)).header(header::ACCEPT_ENCODING, "identity");
             if let Some((had, validator)) = range {
                 request = request
                     .header(header::RANGE, format!("bytes={had}-"))

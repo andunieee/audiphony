@@ -37,7 +37,7 @@ impl Component for EpisodeScreen {
         };
         let notes = loaded(engine.library().note(id)).map(|note| match note.format {
             NotesFormat::Html => fmt::html_to_text(&note.text),
-            NotesFormat::Markdown => note.text,
+            NotesFormat::Markdown => fmt::markdown_to_text(&note.text),
         });
         let podcast = view.episode.podcast.0;
         let played = view.played;

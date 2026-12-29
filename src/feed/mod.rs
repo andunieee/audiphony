@@ -7,6 +7,21 @@ use anyhow::{Context, Result, bail};
 
 use crate::store::{Audio, Chapter, NotesFormat, Source};
 
+/// What the sources reach their podcasts through.
+#[derive(Clone)]
+pub struct Net {
+    pub http: reqwest::Client,
+    pub nostr: nostr::Nostr,
+}
+
+impl Net {
+    pub fn new(http: reqwest::Client) -> Self {
+        let nostr = nostr::Nostr::default();
+        Self { http, nostr }
+    }
+}
+
+/// What a source gave to ask it only for what changed since.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Validators {
     pub etag: Option<String>,
@@ -53,7 +68,7 @@ pub struct FeedEpisode {
 /// Whether what was typed is an address, and not words to search for.
 pub fn is_address(input: &str) -> bool {
     let input = input.trim();
-    let nostr = ["npub1", "nprofile1", "nostr:"];
+    let nostr = ["npub1", "nprofile1", "naddr1", "nostr:"];
     input.contains("://")
         || input.starts_with("feed:")
         || nostr.iter().any(|start| input.starts_with(start))
@@ -97,14 +112,14 @@ impl Source {
     pub fn address(&self) -> String {
         match self {
             Source::Rss { url } => url.clone(),
-            Source::Nostr { pubkey, .. } => format!("nostr:{pubkey}"),
+            Source::Nostr { pubkey, relays } => nostr::address(pubkey, relays),
         }
     }
 
-    pub async fn fetch(&self, http: &reqwest::Client, known: &Validators) -> Result<Fetched> {
+    pub async fn fetch(&self, net: &Net, known: &Validators) -> Result<Fetched> {
         match self {
-            Source::Rss { url } => rss::fetch(http, url, known).await,
-            Source::Nostr { pubkey, relays } => nostr::fetch(pubkey, relays).await,
+            Source::Rss { url } => rss::fetch(&net.http, url, known).await,
+            Source::Nostr { pubkey, relays } => net.nostr.fetch(pubkey, relays, known).await,
         }
     }
 }

@@ -67,6 +67,16 @@ pub fn time(at: u64) -> String {
         .unwrap_or_default()
 }
 
+pub fn markdown_to_text(markdown: &str) -> String {
+    let mut html = String::new();
+    let events = pulldown_cmark::Parser::new(markdown).map(|event| match event {
+        pulldown_cmark::Event::SoftBreak => pulldown_cmark::Event::HardBreak,
+        event => event,
+    });
+    pulldown_cmark::html::push_html(&mut html, events);
+    html_to_text(&html)
+}
+
 /// The text of an HTML fragment, with its paragraphs.
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::new();
@@ -136,6 +146,14 @@ mod tests {
         assert_eq!(speed(100), "1×");
         assert_eq!(speed(125), "1.25×");
         assert_eq!(bytes(1_500_000), "1.5 MB");
+    }
+
+    #[test]
+    fn reads_markdown() {
+        assert_eq!(
+            markdown_to_text("## Stories\n\nOne *two*\n[three](https://a.com) & four\n\n- a\n- b"),
+            "Stories\n\nOne two\nthree & four\n\n• a\n• b"
+        );
     }
 
     #[test]

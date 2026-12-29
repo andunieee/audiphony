@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::Net;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub title: String,
@@ -11,8 +13,9 @@ pub struct Found {
     pub image: Option<String>,
 }
 
-/// Asks Apple Podcasts and fyyd. Fails only if both do.
-pub async fn search(http: &reqwest::Client, words: &str) -> Result<Vec<Found>> {
+/// Asks Apple Podcasts, fyyd and nostr. Fails only if they all do.
+pub async fn search(net: &Net, words: &str) -> Result<Vec<Found>> {
+    let http = &net.http;
     let apple = ask(
         http,
         "https://itunes.apple.com/search?media=podcast&limit=40",
@@ -27,13 +30,20 @@ pub async fn search(http: &reqwest::Client, words: &str) -> Result<Vec<Found>> {
         "data",
         fyyd,
     );
-    match tokio::join!(apple, fyyd) {
-        (Ok(apple), Ok(fyyd)) => Ok(unique(apple.into_iter().chain(fyyd))),
-        (Ok(found), Err(e)) | (Err(e), Ok(found)) => {
-            log::warn!("half a search: {e:#}");
-            Ok(unique(found))
+    let (nostr, apple, fyyd) = tokio::join!(net.nostr.search(words), apple, fyyd);
+    let (mut found, mut failure) = (vec![], None);
+    for result in [nostr, apple, fyyd] {
+        match result {
+            Ok(some) => found.extend(some),
+            Err(e) => {
+                log::warn!("part of a search: {e:#}");
+                failure = Some(e);
+            }
         }
-        (Err(e), Err(_)) => Err(e).context("The search failed"),
+    }
+    match failure {
+        Some(e) if found.is_empty() => Err(e).context("The search failed"),
+        _ => Ok(unique(found)),
     }
 }
 

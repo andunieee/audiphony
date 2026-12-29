@@ -15,6 +15,7 @@ use crate::{
 const SETTINGS: SettingId = SettingId(0);
 const HISTORY_LEN: usize = 300;
 const LOG_LEN: usize = 300;
+const DAY: u64 = 24 * 60 * 60;
 
 pub fn now() -> u64 {
     Timestamp::now().as_second().max(0) as u64
@@ -199,7 +200,7 @@ impl Library {
             let Some(podcast) = tx.podcasts().get(id)? else {
                 return Ok(vec![]);
             };
-            let arrivals = podcast.arrivals;
+            let (arrivals, added_at) = (podcast.arrivals, podcast.added_at);
             tx.podcasts().update(&Podcast {
                 title: feed.title.clone(),
                 author: feed.author.clone(),
@@ -212,7 +213,7 @@ impl Library {
                 last_modified: validators.last_modified,
                 ..podcast
             })?;
-            merge_episodes(tx, id, feed, Some(arrivals))
+            merge_episodes(tx, id, feed, Some((arrivals, added_at)))
         })
     }
 
@@ -663,14 +664,18 @@ fn change_listen(tx: &WriteTx, id: EpisodeId, change: impl FnOnce(&mut Listen)) 
     Ok(())
 }
 
-/// New episodes are not news without `arrivals`. Gives the titles of the new ones.
+/// New episodes are news with `arrivals`, unless they are from well before the podcast was added.
+/// Gives the titles of the news.
 fn merge_episodes(
     tx: &WriteTx,
     podcast: PodcastId,
     feed: &Feed,
-    arrivals: Option<Arrivals>,
+    arrivals: Option<(Arrivals, u64)>,
 ) -> Result<Vec<String>> {
-    let seen = arrivals != Some(Arrivals::Inbox);
+    let is_news = |published: u64| {
+        arrivals.is_some_and(|(_, since)| published == 0 || published + DAY >= since)
+    };
+    let arrivals = arrivals.map(|(arrivals, _)| arrivals);
     let known = tx.episodes().by_podcast(podcast)?;
     let mut by_guid: HashMap<_, _> = known.iter().map(|e| (e.guid.clone(), e)).collect();
     // A feed that moves hosts can change every guid: the same audio is the same episode.
@@ -712,9 +717,14 @@ fn merge_episodes(
                 old.id
             }
             None => {
+                let news = is_news(item.published);
+                let seen = !news || arrivals != Some(Arrivals::Inbox);
                 let new = tx.episodes().create(|id| episode(id, seen))?;
-                added.push(new);
-                added[added.len() - 1].id
+                let id = new.id;
+                if news {
+                    added.push(new);
+                }
+                id
             }
         };
         merge_chapters(tx, id, item.chapters.as_ref())?;
@@ -832,6 +842,7 @@ pub(crate) mod tests {
         let podcast = library
             .add_podcast(source(), &feed(guids), Validators::default())
             .unwrap();
+        library.change_podcast(podcast, |p| p.added_at = 0).unwrap();
         let mut episodes = library.episodes_of(podcast).unwrap();
         episodes.reverse();
         (podcast, episodes.iter().map(|e| e.episode.id).collect())
@@ -1043,6 +1054,27 @@ pub(crate) mod tests {
         feed.episodes[0].chapters = None;
         update(&feed);
         assert!(library.chapters(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn late_finds_are_not_news() {
+        let library = library();
+        let source = Source::Nostr {
+            pubkey: "ab".into(),
+            relays: vec![],
+        };
+        let id = library
+            .add_podcast(source, &feed(&["a"]), Validators::default())
+            .unwrap();
+        let mut later = feed(&["old", "new"]);
+        later.episodes[0].published = now() - 2 * DAY;
+        later.episodes[1].published = now();
+        let new = library
+            .update_podcast(id, &later, Validators::default())
+            .unwrap();
+        assert_eq!(new, [later.episodes[1].title.clone()]);
+        assert_eq!(library.inbox().unwrap().len(), 1);
+        assert_eq!(library.episodes_of(id).unwrap().len(), 3);
     }
 
     #[test]
