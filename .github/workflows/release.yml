@@ -169,9 +169,13 @@ jobs:
           name: android
           path: out/
 
+  # Goes ahead without the .dmg if macos fails, as when GitHub has no runner for it. Rerunning that job adds it later.
   release:
     needs: [linux, arch, windows, macos, android]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/') &&
+      needs.linux.result == 'success' && needs.arch.result == 'success' &&
+      needs.windows.result == 'success' && needs.android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -186,14 +190,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* --verify-tag \
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag \
             --notes "[How to install](https://github.com/$GH_REPO/blob/$TAG/README.md#install)"
+          gh release upload "$TAG" dist/* --clobber
 
   # Zapstore ties the app to its signing certificate with a proof made from the release keystore (packaging/zapstore),
   # so this needs ZAPSTORE_OWNER_NSEC, an nsec or a bunker:// URL, and the ANDROID_KEYSTORE_* secrets.
   zapstore:
     needs: release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: always() && needs.release.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
