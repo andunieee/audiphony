@@ -209,6 +209,14 @@ pub mod schema {
         pub ok: bool,
     }
 
+    /// A speed to switch to while playing, in percent.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SpeedPreset {
+        #[id(u16)]
+        pub id: SpeedPresetId,
+    }
+
     #[entity]
     #[derive(Clone, Debug, PartialEq)]
     pub struct Setting {

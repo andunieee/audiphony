@@ -16,7 +16,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Streaming, and downloads that resume
 - Inbox, queue, favorites and history
 - Chapters and a sleep timer
-- Speed and volume boost, for all podcasts or each one
+- Speed and volume boost, for all podcasts or each one, and speed presets to switch between
 - OPML import and export
 - On Android, background playback and notifications of new episodes
 - No account: everything stays on your device

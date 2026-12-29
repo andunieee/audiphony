@@ -29,7 +29,10 @@ impl Component for PlayerScreen {
         let (episode, podcast) = (now.episode, now.podcast);
         let own = loaded(engine.library().podcast(podcast)).is_some_and(|p| p.speed.is_some());
         let speed = player.speed;
-        let (pick, step) = (engine.clone(), engine.clone());
+        let presets = loaded(engine.library().speed_presets());
+        let names: Vec<_> = presets.iter().map(|speed| fmt::speed(*speed)).collect();
+        let picked = presets.iter().position(|preset| *preset == speed);
+        let (pick, step, switch) = (engine.clone(), engine.clone(), engine.clone());
 
         let title = rect()
             .width(Size::fill())
@@ -79,13 +82,10 @@ impl Component for PlayerScreen {
             .cross_align(Alignment::center())
             .spacing(14.)
             .child(speed_stepper(speed, move |speed| {
-                step.change(|library| {
-                    if own {
-                        library.set_podcast_speed(podcast, Some(speed))
-                    } else {
-                        library.set_speed(speed)
-                    }
-                })
+                step.change(|library| library.change_speed(podcast, speed))
+            }))
+            .child(chips(&names, picked, move |i: usize| {
+                switch.change(|library| library.change_speed(podcast, presets[i]))
             }))
             .child(segmented(
                 &["All podcasts", "This podcast"],

@@ -210,9 +210,17 @@ pub fn cover(engine: &Engine, url: Option<&str>, size: f32) -> Element {
     }
 }
 
+pub fn logo(size: f32) -> ImageViewer {
+    const LOGO: &[u8] = include_bytes!("../packaging/icons/128.png");
+    ImageViewer::new(("logo", LOGO))
+        .width(Size::px(size))
+        .height(Size::px(size))
+}
+
 /// The title of a screen, with a back button if it was opened over another, and buttons.
 pub fn header(title: impl Into<String>, back: bool, buttons: Vec<Element>) -> Rect {
     let colors = colors();
+    let branded = !use_wide() && !back;
     rect()
         .horizontal()
         .width(Size::fill())
@@ -231,6 +239,7 @@ pub fn header(title: impl Into<String>, back: bool, buttons: Vec<Element>) -> Re
                 }
             }))
         })
+        .maybe(branded, |el| el.child(logo(30.)))
         .child(
             line(title, 24., colors.text)
                 .font_weight(FontWeight::EXTRA_BOLD)
@@ -457,6 +466,33 @@ pub fn play_button(engine: &Engine, player: &PlayerState, size: f32) -> Rect {
     round_button(glyph, size, Color::WHITE, ACCENT, move || {
         engine.player().send(Command::Toggle)
     })
+}
+
+/// Shows the speed, and switches to the next preset.
+pub fn speed_button(engine: &Engine, player: &PlayerState) -> Rect {
+    let colors = colors();
+    let (speed, podcast) = (player.speed, player.now.as_ref().map(|now| now.podcast));
+    let engine = engine.clone();
+    rect()
+        .width(Size::px(52.))
+        .height(Size::px(32.))
+        .corner_radius(16.)
+        .center()
+        .background(colors.raised)
+        .cursor(CursorIcon::Pointer)
+        .on_press(move |e: Event<PressEventData>| {
+            e.stop_propagation();
+            let Some(podcast) = podcast else { return };
+            engine.change(|library| {
+                let presets = library.speed_presets()?;
+                let faster = presets.iter().find(|preset| **preset > speed);
+                match faster.or(presets.first()) {
+                    Some(next) => library.change_speed(podcast, *next),
+                    None => Ok(()),
+                }
+            })
+        })
+        .child(line(fmt::speed(speed), 13., colors.text).font_weight(FontWeight::BOLD))
 }
 
 /// A button that sends `command` to the player.

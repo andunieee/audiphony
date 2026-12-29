@@ -9,7 +9,6 @@ use crate::{
     ui::*,
 };
 
-const LOGO: &[u8] = include_bytes!("../packaging/icons/128.png");
 const SIDEBAR_FROM: f32 = 760.;
 const CONTENT_WIDTH: f32 = 860.;
 const TOAST_MS: u64 = 5_000;
@@ -309,11 +308,7 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
                 .cross_align(Alignment::center())
                 .spacing(10.)
                 .margin((4., 12., 16., 10.))
-                .child(
-                    ImageViewer::new(("logo", LOGO))
-                        .width(Size::px(28.))
-                        .height(Size::px(28.)),
-                )
+                .child(logo(28.))
                 .child(line("Podmaster", 21., colors.text).font_weight(FontWeight::EXTRA_BOLD)),
         )
         .children(
@@ -417,6 +412,7 @@ impl Component for MiniPlayer {
                     .padding((0., 12.))
                     .spacing(8.)
                     .child(now_playing(&engine, &player, &colors, 44.))
+                    .child(speed_button(&engine, &player))
                     .child(play_button(&engine, &player, 42.)),
             )
     }
@@ -448,6 +444,7 @@ impl Component for PlayerBar {
             .child(command_button(&engine, lucide::skip_forward(), 38., || {
                 Command::Next
             }))
+            .child(speed_button(&engine, &player))
             .child(rect().width(Size::flex(1.2)).child(SeekBar))
     }
 }

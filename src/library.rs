@@ -13,6 +13,7 @@ use crate::{
 };
 
 const SETTINGS: SettingId = SettingId(0);
+const SPEED_PRESETS: [u16; 4] = [100, 125, 150, 200];
 const HISTORY_LEN: usize = 300;
 const LOG_LEN: usize = 300;
 const DAY: u64 = 24 * 60 * 60;
@@ -55,6 +56,12 @@ impl Library {
         if !db.settings().contains(SETTINGS)? {
             db.settings().insert(&Setting::default())?;
         }
+        if db.speed_presets().all()?.is_empty() {
+            for speed in SPEED_PRESETS {
+                let id = SpeedPresetId(speed);
+                db.speed_presets().insert(&SpeedPreset { id })?;
+            }
+        }
         Ok(Self { db })
     }
 
@@ -81,6 +88,38 @@ impl Library {
 
     pub fn set_speed(&self, speed: u16) -> Result<()> {
         self.change_settings(|s| s.speed = speed)
+    }
+
+    /// From the slowest.
+    pub fn speed_presets(&self) -> Result<Vec<u16>> {
+        let presets = self.db.speed_presets().all()?;
+        Ok(presets.into_iter().map(|preset| preset.id.0).collect())
+    }
+
+    pub fn add_speed_preset(&self, speed: u16) -> Result<()> {
+        let preset = SpeedPreset {
+            id: SpeedPresetId(speed),
+        };
+        if !self.db.speed_presets().contains(&preset.id)? {
+            self.db.speed_presets().insert(&preset)?;
+        }
+        Ok(())
+    }
+
+    /// The last one stays.
+    pub fn remove_speed_preset(&self, speed: u16) -> Result<()> {
+        if self.speed_presets()?.len() > 1 {
+            self.db.speed_presets().delete(SpeedPresetId(speed))?;
+        }
+        Ok(())
+    }
+
+    /// Changes the podcast's own speed if it has one, else the global one.
+    pub fn change_speed(&self, id: PodcastId, speed: u16) -> Result<()> {
+        match self.podcast(id)?.and_then(|p| p.speed) {
+            Some(_) => self.set_podcast_speed(id, Some(speed)),
+            None => self.set_speed(speed),
+        }
     }
 
     pub fn current(&self) -> Result<Option<EpisodeId>> {
@@ -955,6 +994,27 @@ pub(crate) mod tests {
         let episode = library.episode(ids[0]).unwrap().unwrap();
         assert!(episode.played);
         assert_eq!(episode.position_ms, 0);
+    }
+
+    #[test]
+    fn speed_presets() {
+        let library = library();
+        assert_eq!(library.speed_presets().unwrap(), SPEED_PRESETS);
+        library.add_speed_preset(110).unwrap();
+        library.add_speed_preset(110).unwrap();
+        assert_eq!(library.speed_presets().unwrap(), [100, 110, 125, 150, 200]);
+        for speed in library.speed_presets().unwrap() {
+            library.remove_speed_preset(speed).unwrap();
+        }
+        assert_eq!(library.speed_presets().unwrap(), [200]);
+
+        let (podcast, _) = subscribe(&library, &["a"]);
+        library.change_speed(podcast, 125).unwrap();
+        assert_eq!(library.speed().unwrap(), 125);
+        library.set_podcast_speed(podcast, Some(80)).unwrap();
+        library.change_speed(podcast, 200).unwrap();
+        assert_eq!(library.speed_of(podcast).unwrap(), 200);
+        assert_eq!(library.speed().unwrap(), 125);
     }
 
     #[test]

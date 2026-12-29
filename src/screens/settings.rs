@@ -1,6 +1,6 @@
 use freya::prelude::*;
 
-use crate::{engine::Engine, store::Setting, system, ui::*};
+use crate::{engine::Engine, fmt, store::Setting, system, ui::*};
 
 const ENDINGS: [(u16, &str); 5] = [
     (0, "Off"),
@@ -27,6 +27,7 @@ impl Component for SettingsScreen {
                 speed_stepper(settings.speed, set(&engine, |s, speed| s.speed = speed)),
             )
             .into_element(),
+            SpeedPresets.into_element(),
             setting(
                 "Skip back",
                 "",
@@ -97,6 +98,37 @@ impl Component for SettingsScreen {
                     .height(Size::flex(1.))
                     .child(page(content)),
             )
+    }
+}
+
+#[derive(PartialEq)]
+struct SpeedPresets;
+
+impl Component for SpeedPresets {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let speed = use_state(|| 175);
+        let presets = loaded(engine.library().speed_presets());
+        let names: Vec<_> = presets.iter().map(|speed| fmt::speed(*speed)).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let adder = engine.clone();
+        choice(
+            "Speed presets",
+            "To switch between while playing. Press one to remove it",
+            &names,
+            None,
+            move |i: usize| engine.change(|library| library.remove_speed_preset(presets[i])),
+        )
+        .child(
+            rect()
+                .horizontal()
+                .cross_align(Alignment::center())
+                .spacing(12.)
+                .child(speed_stepper(speed(), move |to| speed.clone().set(to)))
+                .child(text_button("Add", false, move || {
+                    adder.change(|library| library.add_speed_preset(speed()))
+                })),
+        )
     }
 }
 
