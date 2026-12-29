@@ -179,6 +179,16 @@ impl Library {
         })
     }
 
+    /// What came out while a podcast was not updated is not news.
+    pub fn set_updates(&self, id: PodcastId, updates: bool) -> Result<()> {
+        self.change_podcast(id, |p| {
+            if updates && !p.updates {
+                p.added_at = now();
+            }
+            p.updates = updates;
+        })
+    }
+
     pub fn set_podcast_speed(&self, id: PodcastId, speed: Option<u16>) -> Result<()> {
         self.change_podcast(id, |p| p.speed = speed)
     }
@@ -862,6 +872,7 @@ pub fn blank_podcast(source: Source) -> Podcast {
         sort: Sort::Newest,
         favorite: false,
         archived: false,
+        updates: true,
         added_at: now(),
         checked_at: now(),
         error: None,

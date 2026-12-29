@@ -161,6 +161,14 @@ fn subscribes_refreshes_and_downloads() {
     assert_eq!(std::fs::metadata(&file).unwrap().len(), 300_000);
     wait("the log", || engine.library().log().unwrap().len() == 3);
 
+    engine.set_updates(id, false);
+    server.serve_feed(&["one", "two", "off"]);
+    rt.block_on(engine.refresh_where(|_, _| true));
+    assert_eq!(engine.library().episodes_of(id).unwrap().len(), 2);
+    server.serve_feed(&["one", "two"]);
+    engine.library().set_updates(id, true).unwrap();
+    rt.block_on(engine.refresh_where(|_, _| true));
+
     engine.archive(id);
     assert!(file.exists());
     assert!(!engine.export().unwrap().contains(&server.url));

@@ -82,17 +82,23 @@ impl Component for PodcastScreen {
                     .maybe(archived, |el| {
                         el.child(line("Archived, not checked for new episodes", 13., ACCENT))
                     })
-                    .maybe(!archived && podcast.checked_at > 0, |el| {
-                        el.child(line(
-                            format!(
-                                "Checked {} {}",
-                                fmt::day(podcast.checked_at),
-                                fmt::time(podcast.checked_at)
-                            ),
-                            13.,
-                            colors.dim,
-                        ))
+                    .maybe(!archived && !podcast.updates, |el| {
+                        el.child(line("Not checked for new episodes", 13., colors.dim))
                     })
+                    .maybe(
+                        !archived && podcast.updates && podcast.checked_at > 0,
+                        |el| {
+                            el.child(line(
+                                format!(
+                                    "Checked {} {}",
+                                    fmt::day(podcast.checked_at),
+                                    fmt::time(podcast.checked_at)
+                                ),
+                                13.,
+                                colors.dim,
+                            ))
+                        },
+                    )
                     .map(podcast.error.clone(), |el, error| {
                         el.child(line(error, 13., colors.error))
                     }),
@@ -137,6 +143,7 @@ impl Component for PodcastScreen {
             let (arrivals, arrival) = named(&ARRIVALS, &podcast.arrivals);
             let (deletions, deletion) = named(&DELETIONS, &podcast.delete_played);
             let (booster, sorter, deleter) = (engine.clone(), engine.clone(), engine.clone());
+            let updater = engine.clone();
             let website = podcast.website.clone();
             page(vec![
                 segmented(&["Global speed", "Own speed"], usize::from(own), move |i| {
@@ -167,6 +174,12 @@ impl Component for PodcastScreen {
                             library.change_podcast(id, |p| p.boost_db = BOOSTS[i].0)
                         })
                     },
+                )
+                .into_element(),
+                setting(
+                    "Check for new episodes",
+                    "",
+                    toggle(podcast.updates, move |on| updater.set_updates(id, on)),
                 )
                 .into_element(),
                 choice(

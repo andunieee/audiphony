@@ -222,8 +222,6 @@ fn podcast(feed: &Row, title: String) -> Result<Podcast> {
         .ok()
         .flatten();
     let checked_at = positive(feed, "Feeds_downloaded").map_or(0, |ms| ms / 1000);
-    // Only an explicit 0 says so: older versions have no such column.
-    let is_kept_updated = feed.get("Feeds_keep_updated").unwrap_or(Some(1)) != Some(0);
     Ok(Podcast {
         title,
         author: text(feed, "Feeds_author"),
@@ -243,7 +241,6 @@ fn podcast(feed: &Row, title: String) -> Result<Podcast> {
         arrivals: match int(feed, "Feeds_new_episodes_action") {
             2 => Arrivals::Nowhere,
             3 => Arrivals::Queue,
-            _ if !is_kept_updated => Arrivals::Nowhere,
             _ => Arrivals::Inbox,
         },
         delete_played: match int(feed, "Feeds_auto_delete_action") {
@@ -259,6 +256,7 @@ fn podcast(feed: &Row, title: String) -> Result<Podcast> {
             _ => Sort::Newest,
         },
         archived: int(feed, "Feeds_state") != SUBSCRIBED,
+        updates: feed.get("Feeds_keep_updated").unwrap_or(Some(1)) != Some(0),
         // What came out since AntennaPod last looked is news.
         added_at: if checked_at > 0 { checked_at } else { now() },
         checked_at,
@@ -401,7 +399,7 @@ fn export(library: &Library, backup: &Path) -> Result<Report> {
                 image_url, type, username, password, keep_updated, hide, sort_order,
                 auto_delete_action, feed_playback_speed, feed_volume_adaption, tags,
                 new_episodes_action, state)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'rss', ?, ?, 1, '', ?, ?, ?, ?, '#root', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'rss', ?, ?, ?, '', ?, ?, ?, ?, '#root', ?, ?)",
             params![
                 podcast.title,
                 url,
@@ -412,6 +410,7 @@ fn export(library: &Library, backup: &Path) -> Result<Report> {
                 podcast.image,
                 username,
                 password,
+                podcast.updates,
                 match podcast.sort {
                     Sort::Newest => None,
                     Sort::Oldest => Some("1"),

@@ -41,6 +41,7 @@ fn goes_there_and_back() {
         Podcast {
             title: "Hidden".into(),
             archived: true,
+            updates: false,
             checked_at: 7,
             added_at: 7,
             ..hidden
@@ -130,7 +131,12 @@ fn reads_old_versions_and_refuses_others() {
     assert_eq!((report.podcasts, report.episodes), (1, 1));
     assert_eq!(report.left_out[0].0, "Bad");
     let podcast = library.podcasts().unwrap().remove(0).podcast;
-    assert!(!podcast.archived && podcast.arrivals == Arrivals::Inbox && podcast.speed.is_none());
+    assert!(
+        podcast.updates
+            && !podcast.archived
+            && podcast.arrivals == Arrivals::Inbox
+            && podcast.speed.is_none()
+    );
     let episode = library.episodes_of(podcast.id).unwrap().remove(0).episode;
     assert_eq!(
         (&*episode.guid, episode.published, episode.position_ms),

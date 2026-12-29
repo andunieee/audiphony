@@ -437,6 +437,14 @@ impl Engine {
         self.0.rt.spawn(async move { engine.check_again(id).await });
     }
 
+    pub fn set_updates(&self, id: PodcastId, updates: bool) {
+        self.change(|library| library.set_updates(id, updates));
+        if updates {
+            let engine = self.clone();
+            self.0.rt.spawn(async move { engine.check_again(id).await });
+        }
+    }
+
     async fn check_again(&self, id: PodcastId) {
         if let Ok(Some(podcast)) = self.library().podcast(id) {
             self.refresh_one(podcast).await;
@@ -501,7 +509,8 @@ impl Engine {
                 let mut tasks = JoinSet::new();
                 for view in podcasts {
                     let age = now().saturating_sub(view.podcast.checked_at);
-                    if view.podcast.archived || !is_due(age, view.podcast.source.rest_secs()) {
+                    let is_off = view.podcast.archived || !view.podcast.updates;
+                    if is_off || !is_due(age, view.podcast.source.rest_secs()) {
                         continue;
                     }
                     let (engine, slots) = (self.clone(), slots.clone());

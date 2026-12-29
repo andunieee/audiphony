@@ -64,6 +64,8 @@ pub mod schema {
         pub favorite: bool,
         /// Hidden and no longer checked.
         pub archived: bool,
+        /// Whether to check it for new episodes.
+        pub updates: bool,
         pub added_at: u64,
         pub checked_at: u64,
         pub error: Option<String>,
