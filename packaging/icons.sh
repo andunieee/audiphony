@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Regenerate the desktop icons from assets/logo.svg; the outputs are committed. Needs resvg, ImageMagick 7 and
-# Python 3. The Android ones are vectors with the same paths, in android/app/src/main/res/drawable.
+# Regenerate the icons from assets/logo.svg; the outputs are committed. Needs resvg, ImageMagick 7 and Python 3.
+# Android's one-color ones, ic_launcher_monochrome and ic_notification, are vectors drawn apart.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=packaging/icons
 for s in 16 24 32 48 64 128 256 512; do resvg -w $s -h $s assets/logo.svg "$out/$s.png"; done
+
+# The adaptive icon shows the middle 72 of its 108 dp.
+foreground=android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
+mkdir -p "$(dirname "$foreground")"
+sed '/id="background"/d; s/viewBox="0 0 100 100"/viewBox="-25 -25 150 150"/' assets/logo.svg |
+    resvg -w 432 -h 432 - "$foreground"
 
 magick "$out"/{16,24,32,48,64,128,256}.png packaging/windows/podmaster.ico
 

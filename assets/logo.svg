@@ -1,5 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <rect width="100" height="100" rx="22" fill="#F0803C"/>
-  <path d="M20.77,44.48A32,32 0 0 1 26.98,35.27M30.30,32.28A32,32 0 0 1 40.11,27.07M44.44,25.99A32,32 0 0 1 55.56,25.99M59.89,27.07A32,32 0 0 1 69.70,32.28M73.02,35.27A32,32 0 0 1 79.23,44.48" fill="none" stroke="#FFFFFF" stroke-width="7"/>
-  <path d="M13,55.5a6,6 0 0 1 12,0v16a6,6 0 0 1 -12,0ZM75,55.5a6,6 0 0 1 12,0v16a6,6 0 0 1 -12,0ZM30,58.5a20,20 0 1 1 40,0a20,20 0 1 1 -40,0Z" fill="#FFFFFF"/>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB057"/><stop offset="1" stop-color="#DE4A1E"/></linearGradient>
+    <linearGradient id="band" gradientUnits="userSpaceOnUse" x1="0" y1="18" x2="0" y2="80"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFD9B8"/></linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset=".45" stop-color="#FFEBD8"/><stop offset="1" stop-color="#EDAE80"/></linearGradient>
+    <linearGradient id="cushion" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5A2A1C"/><stop offset=".5" stop-color="#8A4630"/><stop offset="1" stop-color="#3C1810"/></linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC479"/><stop offset=".5" stop-color="#F5823B"/><stop offset="1" stop-color="#C23C14"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="2.5" stdDeviation="2.4" flood-color="#5A1400" flood-opacity=".45"/></filter>
+  </defs>
+  <rect id="background" width="100" height="100" rx="22" fill="url(#back)"/>
+  <g transform="translate(-1.5 1.5)">
+    <g filter="url(#shadow)" transform="rotate(-10 78 62)">
+      <ellipse cx="79" cy="62" rx="9" ry="15" fill="url(#shell)"/>
+      <ellipse cx="75" cy="62" rx="8" ry="14" fill="url(#cushion)"/>
+    </g>
+    <path filter="url(#shadow)" d="M22.21,46.42A29,31 -8 0 1 23.51,40.49M27.74,32.00A29,31 -8 0 1 31.61,27.57M39.25,22.46A29,31 -8 0 1 44.69,20.66M53.76,20.24A29,31 -8 0 1 59.39,21.53M67.57,25.90A29,31 -8 0 1 71.93,29.95M77.13,38.00A29,31 -8 0 1 79.11,43.78" fill="none" stroke="url(#band)" stroke-width="8" stroke-linecap="round"/>
+    <g filter="url(#shadow)" transform="rotate(-10 30 62)">
+      <ellipse cx="36" cy="63" rx="14" ry="18" fill="url(#cushion)"/>
+      <ellipse cx="30" cy="63" rx="14.5" ry="18.5" fill="url(#shell)"/>
+      <ellipse cx="29" cy="63" rx="8.5" ry="11.5" fill="url(#cap)"/>
+    </g>
+  </g>
 </svg>

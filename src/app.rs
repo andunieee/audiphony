@@ -9,7 +9,7 @@ use crate::{
     ui::*,
 };
 
-const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
+const LOGO: &[u8] = include_bytes!("../packaging/icons/128.png");
 const SIDEBAR_FROM: f32 = 760.;
 const CONTENT_WIDTH: f32 = 860.;
 const TOAST_MS: u64 = 5_000;
@@ -310,7 +310,7 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
                 .spacing(10.)
                 .margin((4., 12., 16., 10.))
                 .child(
-                    SvgViewer::new(LOGO)
+                    ImageViewer::new(("logo", LOGO))
                         .width(Size::px(28.))
                         .height(Size::px(28.)),
                 )
