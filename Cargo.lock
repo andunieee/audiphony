@@ -548,6 +548,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiphony"
+version = "0.0.0"
+dependencies = [
+ "android_logger",
+ "anyhow",
+ "async-io",
+ "env_logger",
+ "freya",
+ "freya-testing",
+ "freya-winit",
+ "html-escape",
+ "image",
+ "jiff",
+ "jni",
+ "libloading 0.8.9",
+ "lofty",
+ "log",
+ "open",
+ "orangedb",
+ "pulldown-cmark",
+ "quick-xml",
+ "reqwest 0.13.5",
+ "rfd",
+ "ritualistic",
+ "rss",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "webpki-roots 1.0.12",
+ "winit",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3990,42 +4026,6 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "podmaster"
-version = "0.0.0"
-dependencies = [
- "android_logger",
- "anyhow",
- "async-io",
- "env_logger",
- "freya",
- "freya-testing",
- "freya-winit",
- "html-escape",
- "image",
- "jiff",
- "jni",
- "libloading 0.8.9",
- "lofty",
- "log",
- "open",
- "orangedb",
- "pulldown-cmark",
- "quick-xml",
- "reqwest 0.13.5",
- "rfd",
- "ritualistic",
- "rss",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "webpki-roots 1.0.12",
- "winit",
 ]
 
 [[package]]

@@ -113,7 +113,7 @@ fn shown() -> Source {
 #[test]
 #[ignore = "writes pictures"]
 fn shots() {
-    let dir = std::env::temp_dir().join(format!("podmaster-shots-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("audiphony-shots-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let id = fill(&Library::open(&dir).unwrap()).unwrap();
     let engine = Engine::start(&dir).unwrap();
@@ -173,7 +173,7 @@ fn shots() {
 
 #[test]
 fn tabs_answer_to_touch() {
-    let dir = std::env::temp_dir().join(format!("podmaster-touch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("audiphony-touch-{}", std::process::id()));
     let engine = Engine::start(&dir).unwrap();
     let app = move || {
         use_init_theme(|| theme(true));
@@ -195,7 +195,7 @@ fn tabs_answer_to_touch() {
 
 #[test]
 fn dragging_reorders_the_queue() {
-    let dir = std::env::temp_dir().join(format!("podmaster-drag-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("audiphony-drag-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let id = fill(&Library::open(&dir).unwrap()).unwrap();
     let engine = Engine::start(&dir).unwrap();
@@ -264,7 +264,7 @@ fn dragging_reorders_the_queue() {
 
 #[test]
 fn a_preview_becomes_the_podcast() {
-    let dir = std::env::temp_dir().join(format!("podmaster-preview-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("audiphony-preview-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let engine = Engine::start(&dir).unwrap();
     let id = engine.show(shown(), feed("Just Looking", 12));

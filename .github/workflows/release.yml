@@ -43,10 +43,10 @@ jobs:
           packaging/linux/rpm.sh
           packaging/linux/appimage.sh
           mkdir out
-          mv dist/*.deb "out/podmaster-linux-amd64-v$version.deb"
-          mv dist/*.rpm "out/podmaster-linux-x86_64-v$version.rpm"
-          mv dist/*.AppImage "out/podmaster-linux-x86_64-v$version.AppImage"
-          tar -czf "out/podmaster-linux-x86_64-v$version.tar.gz" --transform 's/^stage/podmaster/' -C dist stage
+          mv dist/*.deb "out/audiphony-linux-amd64-v$version.deb"
+          mv dist/*.rpm "out/audiphony-linux-x86_64-v$version.rpm"
+          mv dist/*.AppImage "out/audiphony-linux-x86_64-v$version.AppImage"
+          tar -czf "out/audiphony-linux-x86_64-v$version.tar.gz" --transform 's/^stage/audiphony/' -C dist stage
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir pkgbuild out
-          cp linux/*.tar.gz pkgbuild/podmaster.tar.gz
+          cp linux/*.tar.gz pkgbuild/audiphony.tar.gz
           packaging/arch/pkgbuild.sh "$version" > pkgbuild/PKGBUILD
           docker run --rm -v "$PWD/pkgbuild":/pkg archlinux:latest bash -c '
             set -e
@@ -77,7 +77,7 @@ jobs:
             chown -R builder:builder /pkg
             su builder -c "cd /pkg && makepkg --nodeps --noconfirm --noprogressbar"
           '
-          cp pkgbuild/*.pkg.tar.zst "out/podmaster-linux-x86_64-v$version.pkg.tar.zst"
+          cp pkgbuild/*.pkg.tar.zst "out/audiphony-linux-x86_64-v$version.pkg.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: arch
@@ -98,8 +98,8 @@ jobs:
           version="$(packaging/version.sh)"
           powershell -NoProfile -File packaging/windows/setup.ps1
           mkdir out
-          mv dist/*-setup.exe "out/podmaster-windows-x64-setup-v$version.exe"
-          (cd dist && 7z a -tzip "../out/podmaster-windows-x64-v$version.zip" podmaster)
+          mv dist/*-setup.exe "out/audiphony-windows-x64-setup-v$version.exe"
+          (cd dist && 7z a -tzip "../out/audiphony-windows-x64-v$version.zip" audiphony)
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -118,7 +118,7 @@ jobs:
           version="$(packaging/version.sh)"
           packaging/macos/dmg.sh
           mkdir out
-          mv dist/*.dmg "out/podmaster-macos-arm64-v$version.dmg"
+          mv dist/*.dmg "out/audiphony-macos-arm64-v$version.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -163,7 +163,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           ./android/gradlew -p android assembleRelease
           mkdir out
-          cp android/app/build/outputs/apk/release/*.apk "out/podmaster-android-arm64-v$(packaging/version.sh).apk"
+          cp android/app/build/outputs/apk/release/*.apk "out/audiphony-android-arm64-v$(packaging/version.sh).apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -227,7 +227,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 -di > "$RUNNER_TEMP/release.jks"
           keytool -importkeystore -noprompt \
             -srckeystore "$RUNNER_TEMP/release.jks" -srcstorepass "$KEYSTORE_PASSWORD" \
-            -srcalias "${KEY_ALIAS:-podmaster}" -srckeypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+            -srcalias "${KEY_ALIAS:-audiphony}" -srckeypass "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
             -destkeystore "$RUNNER_TEMP/release.p12" -deststoretype PKCS12 \
             -deststorepass "$KEYSTORE_PASSWORD" -destkeypass "$KEYSTORE_PASSWORD"
           export ANDROID_KEYSTORE="$RUNNER_TEMP/release.p12" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"

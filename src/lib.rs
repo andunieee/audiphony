@@ -21,7 +21,7 @@ mod ui;
 pub use app::{app, start_engine};
 pub use engine::Engine;
 
-const USER_AGENT: &str = "Podmaster/0.1";
+const USER_AGENT: &str = "Audiphony/0.1";
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]

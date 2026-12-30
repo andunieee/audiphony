@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" alt="" width="120"></p>
 
-# Podmaster
+# Audiphony
 
 A podcast player for Linux, Windows, macOS and Android, made with [Freya](https://freyaui.dev).
 
@@ -29,34 +29,34 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 
 ## Install
 
-Get the file for your system from the [latest release](https://github.com/andunieee/podmaster/releases/latest).
+Get the file for your system from the [latest release](https://github.com/andunieee/audiphony/releases/latest).
 
 | System | File | Notes |
 | --- | --- | --- |
-| Debian 12+, Ubuntu 24.04+ | `.deb` | `sudo apt install ./podmaster-*.deb` |
-| Fedora | `.rpm` | `sudo dnf install ./podmaster-*.rpm`; libmpv comes from [RPM Fusion](https://rpmfusion.org) if Fedora lacks it |
-| Arch | `.pkg.tar.zst` | `sudo pacman -U podmaster-*.pkg.tar.zst` |
+| Debian 12+, Ubuntu 24.04+ | `.deb` | `sudo apt install ./audiphony-*.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./audiphony-*.rpm`; libmpv comes from [RPM Fusion](https://rpmfusion.org) if Fedora lacks it |
+| Arch | `.pkg.tar.zst` | `sudo pacman -U audiphony-*.pkg.tar.zst` |
 | Other Linux | `.AppImage`, `.tar.gz` | needs libmpv, usually in the package `mpv` or `libmpv2` |
 | Windows | `setup` `.exe`, or `.zip` to run without installing | unsigned: More info → Run anyway |
-| macOS (Apple Silicon) | `.dmg` | needs `brew install mpv`; unsigned: `xattr -dr com.apple.quarantine /Applications/Podmaster.app` |
+| macOS (Apple Silicon) | `.dmg` | needs `brew install mpv`; unsigned: `xattr -dr com.apple.quarantine /Applications/Audiphony.app` |
 | Android 8+ (arm64) | `.apk` | |
 
 On the desktop, YouTube podcasts also need [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the `PATH`. The Android app
 carries it.
 
-Data lives in `~/.local/share/podmaster` (`%LOCALAPPDATA%\podmaster-data` on Windows), or wherever `PODMASTER_HOME` says.
+Data lives in `~/.local/share/audiphony` (`%LOCALAPPDATA%\audiphony-data` on Windows), or wherever `AUDIPHONY_HOME` says.
 
 ## Coming from AntennaPod
 
-Export its database (Settings → Import/Export → Database export), then import that file in Podmaster's settings. It
+Export its database (Settings → Import/Export → Database export), then import that file in Audiphony's settings. It
 brings the podcasts, archived ones too, with their speeds, episodes, progress, history, queue and favorites. Downloads
 have to be downloaded again, and folders on the phone chosen again.
 
-`podmaster-antennapod` does the same from the command line, and the other way around:
+`audiphony-antennapod` does the same from the command line, and the other way around:
 
 ```sh
-cargo run --bin podmaster-antennapod import AntennaPodBackup.db ~/.local/share/podmaster
-cargo run --bin podmaster-antennapod export ~/.local/share/podmaster backup.db
+cargo run --bin audiphony-antennapod import AntennaPodBackup.db ~/.local/share/audiphony
+cargo run --bin audiphony-antennapod export ~/.local/share/audiphony backup.db
 ```
 
 ## Build

@@ -1,4 +1,4 @@
-package dev.podmaster.app
+package dev.audiphony.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -38,7 +38,7 @@ class RefreshJob : JobService() {
     }
 
     override fun onStartJob(params: JobParameters): Boolean {
-        System.loadLibrary("podmaster")
+        System.loadLibrary("audiphony")
         thread {
             val news = nativeRefresh(filesDir.path).lines().filter { it.isNotEmpty() }
             if (news.isNotEmpty() && !MainActivity.visible) notify(news)

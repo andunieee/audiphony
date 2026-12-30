@@ -163,7 +163,7 @@ mod platform {
 
     /// `text` is what was read, or what went wrong; null if the user gave up.
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeFileDone(
+    pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeFileDone(
         mut unowned_env: EnvUnowned<'_>,
         _class: JClass<'_>,
         ok: jboolean,

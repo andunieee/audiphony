@@ -1,11 +1,11 @@
 # The Zapstore listing of the Android app, published by .github/workflows/release.yml.
-repository: https://github.com/andunieee/podmaster
+repository: https://github.com/andunieee/audiphony
 release_filter: '^v[0-9]+\.[0-9]+\.[0-9]+$'
-match: '^podmaster-android-.*\.apk$'
-name: Podmaster
+match: '^audiphony-android-.*\.apk$'
+name: Audiphony
 summary: Podcast player for RSS, nostr and YouTube
 description: |
-  Podmaster plays RSS and nostr podcasts, and YouTube channels and playlists. Search for them by name or add them by address. It has an inbox, a queue, downloads that resume, chapters, a sleep timer, speed and volume boost per podcast, OPML import and export, and notifications of new episodes. There is no account: everything stays on your device.
+  Audiphony plays RSS and nostr podcasts, and YouTube channels and playlists. Search for them by name or add them by address. It has an inbox, a queue, downloads that resume, chapters, a sleep timer, speed and volume boost per podcast, OPML import and export, and notifications of new episodes. There is no account: everything stays on your device.
 license: AGPL-3.0-or-later
 icon: packaging/icons/512.png
 tags:

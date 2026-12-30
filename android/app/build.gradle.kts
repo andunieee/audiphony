@@ -15,7 +15,7 @@ val appVersion = System.getenv("VERSION")?.takeIf { it.isNotBlank() } ?: provide
 }.standardOutput.asText.get().trim().removePrefix("v").ifEmpty { "0.0.0" }
 
 android {
-    namespace = "dev.podmaster.app"
+    namespace = "dev.audiphony.app"
     compileSdk {
         version = release(36) {
             minorApiLevel = 1
@@ -23,7 +23,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.podmaster.app"
+        applicationId = "dev.audiphony.app"
         minSdk = 26
         targetSdk = 36
         versionName = appVersion
@@ -60,7 +60,7 @@ android {
         signingConfigs.create("release") {
             storeFile = file(releaseKeystore)
             this.storePassword = storePassword
-            keyAlias = secret("ANDROID_KEY_ALIAS") ?: shared?.getProperty("keyAlias") ?: "podmaster"
+            keyAlias = secret("ANDROID_KEY_ALIAS") ?: shared?.getProperty("keyAlias") ?: "audiphony"
             // PKCS12 keystores use one password for the store and the key; JKS may have a separate one.
             keyPassword = secret("ANDROID_KEY_PASSWORD") ?: shared?.getProperty("keyPassword") ?: storePassword
         }
@@ -99,7 +99,7 @@ tasks.register<Exec>("buildRustLibrary") {
 tasks.register<Sync>("copyRustLibrary") {
     dependsOn("buildRustLibrary")
     from(layout.buildDirectory.dir("rustJniLibs")) {
-        include(rustAbis.map { "$it/libpodmaster.so" })
+        include(rustAbis.map { "$it/libaudiphony.so" })
     }
     into("src/main/jniLibs")
 }

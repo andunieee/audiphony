@@ -32,7 +32,7 @@ pub fn read(opml: &str) -> Result<Vec<String>> {
 pub fn write<'a>(feeds: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     let mut out = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head><title>{}</title></head>\n<body>\n",
-        encode_text("Podmaster subscriptions")
+        encode_text("Audiphony subscriptions")
     );
     for (title, url) in feeds {
         let title = encode_double_quoted_attribute(title);

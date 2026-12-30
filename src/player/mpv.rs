@@ -276,7 +276,7 @@ impl Worker {
             ("input-default-bindings", "no"),
             ("osc", "no"),
             ("ao", if cfg!(test) { "null" } else { "" }),
-            ("audio-client-name", "Podmaster"),
+            ("audio-client-name", "Audiphony"),
             ("user-agent", crate::USER_AGENT),
             (
                 "stream-lavf-o",

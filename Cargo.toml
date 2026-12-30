@@ -1,23 +1,23 @@
 [package]
-name = "podmaster"
+name = "audiphony"
 version = "0.0.0"
 edition = "2024"
 description = "A podcast player for desktop and Android"
 license = "AGPL-3.0-or-later"
 publish = false
-default-run = "podmaster"
+default-run = "audiphony"
 
 [lib]
-name = "podmaster"
+name = "audiphony"
 path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [[bin]]
-name = "podmaster"
+name = "audiphony"
 path = "src/main.rs"
 
 [[bin]]
-name = "podmaster-antennapod"
+name = "audiphony-antennapod"
 path = "src/antennapod/main.rs"
 
 [dependencies]

@@ -95,7 +95,7 @@ pub fn use_dark() -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeSetDark(
+pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeSetDark(
     _env: *mut c_void,
     _this: *mut c_void,
     dark: jni::sys::jboolean,
@@ -183,7 +183,7 @@ pub fn yt_dlp() -> Option<std::process::Command> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_App_nativeInstall<'local>(
+pub extern "system" fn Java_dev_audiphony_app_App_nativeInstall<'local>(
     mut unowned_env: EnvUnowned<'local>,
     app: JObject<'local>,
 ) {
@@ -197,7 +197,7 @@ pub extern "system" fn Java_dev_podmaster_app_App_nativeInstall<'local>(
 
 /// Gives the new episodes to notify of, one per line.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_RefreshJob_nativeRefresh<'local>(
+pub extern "system" fn Java_dev_audiphony_app_RefreshJob_nativeRefresh<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _class: JClass<'local>,
     dir: JString<'local>,
@@ -218,7 +218,7 @@ pub extern "system" fn Java_dev_podmaster_app_RefreshJob_nativeRefresh<'local>(
 
 /// The user is looking at the app, so nothing in it is news.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeForgetNews(
+pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeForgetNews(
     _env: *mut c_void,
     _this: *mut c_void,
 ) {

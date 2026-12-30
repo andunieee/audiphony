@@ -15,20 +15,20 @@ const TOAST_MS: u64 = 5_000;
 
 #[cfg(target_os = "android")]
 fn data_dir() -> PathBuf {
-    crate::android::data_dir().unwrap_or_else(|| "podmaster".into())
+    crate::android::data_dir().unwrap_or_else(|| "audiphony".into())
 }
 
 #[cfg(not(target_os = "android"))]
 fn data_dir() -> PathBuf {
     let var = |name| std::env::var_os(name).map(PathBuf::from);
-    var("PODMASTER_HOME")
-        .or_else(|| var("XDG_DATA_HOME").map(|dir| dir.join("podmaster")))
+    var("AUDIPHONY_HOME")
+        .or_else(|| var("XDG_DATA_HOME").map(|dir| dir.join("audiphony")))
         .or_else(|| {
             let dir = cfg!(windows).then(|| var("LOCALAPPDATA")).flatten();
-            dir.map(|dir| dir.join("podmaster-data"))
+            dir.map(|dir| dir.join("audiphony-data"))
         })
-        .or_else(|| var("HOME").map(|dir| dir.join(".local/share/podmaster")))
-        .unwrap_or_else(|| "podmaster-data".into())
+        .or_else(|| var("HOME").map(|dir| dir.join(".local/share/audiphony")))
+        .unwrap_or_else(|| "audiphony-data".into())
 }
 
 pub fn start_engine() -> Result<Engine, String> {
@@ -66,7 +66,7 @@ pub fn app(engine: Result<Engine, String>) -> Element {
         Err(error) => rect()
             .expanded()
             .theme_background()
-            .child(empty(format!("Podmaster could not start: {error}")))
+            .child(empty(format!("Audiphony could not start: {error}")))
             .into_element(),
     }
 }
@@ -313,7 +313,7 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
                 .spacing(10.)
                 .margin((4., 12., 16., 10.))
                 .child(logo(28.))
-                .child(line("Podmaster", 21., colors.text).font_weight(FontWeight::EXTRA_BOLD)),
+                .child(line("Audiphony", 21., colors.text).font_weight(FontWeight::EXTRA_BOLD)),
         )
         .children(
             TABS.into_iter()

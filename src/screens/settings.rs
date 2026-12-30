@@ -170,7 +170,7 @@ fn subscriptions(engine: &Engine) -> Rect {
         let engine = exporter.clone();
         spawn(async move {
             let done = match engine.export() {
-                Ok(text) => system::save_text("podmaster.opml", text).await,
+                Ok(text) => system::save_text("audiphony.opml", text).await,
                 Err(e) => Some(Err(e)),
             };
             match done {

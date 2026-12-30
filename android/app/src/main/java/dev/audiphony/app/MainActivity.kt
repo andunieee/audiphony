@@ -1,4 +1,4 @@
-package dev.podmaster.app
+package dev.audiphony.app
 
 import android.Manifest
 import android.app.NativeActivity
@@ -56,7 +56,7 @@ class MainActivity : NativeActivity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity loads the library with dlopen, which the JVM does not know about.
-        System.loadLibrary("podmaster")
+        System.loadLibrary("audiphony")
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)

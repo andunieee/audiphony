@@ -2,7 +2,7 @@ use super::*;
 use crate::library::tests::{library, subscribe};
 
 fn temp(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("podmaster-{name}-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("audiphony-{name}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
 }

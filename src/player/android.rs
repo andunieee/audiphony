@@ -130,7 +130,7 @@ impl Backend for Service {
 
 /// `what` is one of the `EVENT_*` of `PlaybackService`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_PlaybackService_nativeEvent(
+pub extern "system" fn Java_dev_audiphony_app_PlaybackService_nativeEvent(
     mut unowned_env: EnvUnowned<'_>,
     _class: JClass<'_>,
     ticket: jlong,
@@ -153,7 +153,7 @@ pub extern "system" fn Java_dev_podmaster_app_PlaybackService_nativeEvent(
 
 /// `what` is one of the `CONTROL_*` of `PlaybackService`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_podmaster_app_PlaybackService_nativeControl(
+pub extern "system" fn Java_dev_audiphony_app_PlaybackService_nativeControl(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
     what: jint,

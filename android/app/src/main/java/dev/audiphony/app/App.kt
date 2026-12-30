@@ -1,4 +1,4 @@
-package dev.podmaster.app
+package dev.audiphony.app
 
 import android.app.Application
 import android.net.Uri
@@ -16,7 +16,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        System.loadLibrary("podmaster")
+        System.loadLibrary("audiphony")
         nativeInstall()
     }
 
@@ -67,14 +67,14 @@ class App : Application() {
         Thread.currentThread().contextClassLoader = classLoader
         val tool = YoutubeDL.getInstance()
         tool.init(this)
-        val prefs = getSharedPreferences("podmaster", MODE_PRIVATE)
+        val prefs = getSharedPreferences("audiphony", MODE_PRIVATE)
         val age = System.currentTimeMillis() - prefs.getLong(UPDATED_AT, 0)
         if (age !in 0..TimeUnit.DAYS.toMillis(1)) {
             try {
                 tool.updateYoutubeDL(this, YoutubeDL.UpdateChannel._STABLE)
                 prefs.edit().putLong(UPDATED_AT, System.currentTimeMillis()).apply()
             } catch (e: Exception) {
-                Log.w("podmaster", "yt-dlp stays as it is", e)
+                Log.w("audiphony", "yt-dlp stays as it is", e)
             }
         }
         val files = File(noBackupFilesDir, YoutubeDL.baseName)

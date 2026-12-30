@@ -1,4 +1,4 @@
-package dev.podmaster.app
+package dev.audiphony.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -33,7 +33,7 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
-private const val TAG = "podmaster"
+private const val TAG = "audiphony"
 private const val CHANNEL = "playback"
 private const val NOTIFICATION = 1
 
@@ -198,10 +198,10 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             .build()
         @Suppress("DEPRECATION")
         wifiLock = applicationContext.getSystemService(WifiManager::class.java)
-            ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "podmaster:playback")
+            ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "audiphony:playback")
             ?.apply { setReferenceCounted(false) }
         lookupLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "podmaster:lookup")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "audiphony:lookup")
             .apply { setReferenceCounted(false) }
         session = MediaSession(this, TAG)
         session.setCallback(object : MediaSession.Callback() {
@@ -292,7 +292,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
         try {
             if (track.source.startsWith("http")) {
-                new.setDataSource(this, Uri.parse(track.source), mapOf("User-Agent" to "Podmaster/0.1"))
+                new.setDataSource(this, Uri.parse(track.source), mapOf("User-Agent" to "Audiphony/0.1"))
             } else if (track.source.startsWith("content://")) {
                 new.setDataSource(this, Uri.parse(track.source))
             } else {
@@ -452,7 +452,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setLargeIcon(cover)
-            .setContentTitle(track?.title ?: "Podmaster")
+            .setContentTitle(track?.title ?: "Audiphony")
             .setContentText(track?.artist)
             .setContentIntent(open)
             .setDeleteIntent(intent("stop"))

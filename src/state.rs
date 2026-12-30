@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn keeps_and_recovers() {
-        let dir = std::env::temp_dir().join(format!("podmaster-state-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("audiphony-state-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.json");
         let open = || StateFile::open(path.clone()).unwrap();

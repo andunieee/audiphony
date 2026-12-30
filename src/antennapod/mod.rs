@@ -65,8 +65,8 @@ pub fn import_to(backup: &Path, folder: &Path) -> Result<Report> {
 
 pub fn export_from(folder: &Path, backup: &Path) -> Result<Report> {
     ensure!(
-        folder.join("podmaster.redb").is_file(),
-        "There is no Podmaster library in {}",
+        folder.join("audiphony.redb").is_file(),
+        "There is no Audiphony library in {}",
         folder.display()
     );
     export(&Library::open(folder)?, backup)

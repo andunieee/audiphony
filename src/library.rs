@@ -54,7 +54,7 @@ pub struct PodcastView {
 
 impl Library {
     pub fn open(dir: &Path) -> Result<Self> {
-        let db = Db::open(dir.join("podmaster.redb"))?;
+        let db = Db::open(dir.join("audiphony.redb"))?;
         let state = StateFile::open(dir.join("state.json"))?;
         let downloads = Downloads::open(dir.join("audio"), || {
             let podcasts = db.podcasts().all()?.into_iter();
@@ -1303,7 +1303,7 @@ pub(crate) mod tests {
 
     #[test]
     fn finds_downloads_by_their_files() {
-        let dir = std::env::temp_dir().join(format!("podmaster-library-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("audiphony-library-{}", std::process::id()));
         let audio = dir.join("audio");
         std::fs::create_dir_all(&dir).unwrap();
         let library = Library::open(&dir).unwrap();

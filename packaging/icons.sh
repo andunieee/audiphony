@@ -12,9 +12,9 @@ mkdir -p "$(dirname "$foreground")"
 sed '/id="background"/d; s/viewBox="0 0 100 100"/viewBox="-25 -25 150 150"/' assets/logo.svg |
     resvg -w 432 -h 432 - "$foreground"
 
-magick "$out"/{16,24,32,48,64,128,256}.png packaging/windows/podmaster.ico
+magick "$out"/{16,24,32,48,64,128,256}.png packaging/windows/audiphony.ico
 
-python3 - "$out" packaging/macos/podmaster.icns <<'PY'
+python3 - "$out" packaging/macos/audiphony.icns <<'PY'
 import struct, sys
 out, dest = sys.argv[1:]
 types = [("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256), ("ic09", 512),

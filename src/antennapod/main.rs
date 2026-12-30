@@ -1,12 +1,12 @@
-//! Converts between AntennaPod's database exports and Podmaster's folder.
+//! Converts between AntennaPod's database exports and Audiphony's folder.
 
 use std::{path::Path, process::ExitCode};
 
 const USAGE: &str = "Usage:
-  podmaster-antennapod import <AntennaPodBackup.db> <podmaster folder>
-  podmaster-antennapod export <podmaster folder> <new backup.db>
+  audiphony-antennapod import <AntennaPodBackup.db> <audiphony folder>
+  audiphony-antennapod export <audiphony folder> <new backup.db>
 
-Podmaster keeps its data in ~/.local/share/podmaster on Linux. Close it first.
+Audiphony keeps its data in ~/.local/share/audiphony on Linux. Close it first.
 Importing into a folder that has podcasts already adds to them.";
 
 fn main() -> ExitCode {
@@ -15,10 +15,10 @@ fn main() -> ExitCode {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["import", backup, folder] => {
-            podmaster::antennapod::import_to(Path::new(backup), Path::new(folder))
+            audiphony::antennapod::import_to(Path::new(backup), Path::new(folder))
         }
         ["export", folder, backup] => {
-            podmaster::antennapod::export_from(Path::new(folder), Path::new(backup))
+            audiphony::antennapod::export_from(Path::new(folder), Path::new(backup))
         }
         _ => {
             eprintln!("{USAGE}");

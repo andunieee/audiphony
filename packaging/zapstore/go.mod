@@ -1,4 +1,4 @@
-module github.com/andunieee/podmaster/packaging/zapstore
+module github.com/andunieee/audiphony/packaging/zapstore
 
 go 1.27.3
 

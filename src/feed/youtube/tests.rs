@@ -44,7 +44,7 @@ pub fn channel(videos: &[(&str, u64)]) -> String {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("podmaster-youtube-{name}-{}", std::process::id()))
+    std::env::temp_dir().join(format!("audiphony-youtube-{name}-{}", std::process::id()))
 }
 
 #[tokio::test]

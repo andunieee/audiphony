@@ -15,7 +15,7 @@
         android:allowBackup="false"
         android:hasCode="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Podmaster"
+        android:label="Audiphony"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:usesCleartextTraffic="true">
@@ -31,7 +31,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="podmaster" />
+                android:value="audiphony" />
         </activity>
 
         <service

@@ -84,7 +84,7 @@ mod platform {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_podmaster_app_MainActivity_nativeSetInsets(
+    pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeSetInsets(
         _env: *mut c_void,
         _this: *mut c_void,
         left: f32,
