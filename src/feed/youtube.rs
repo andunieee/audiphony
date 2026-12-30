@@ -7,18 +7,21 @@ use reqwest::Url;
 use serde_json::Value;
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 
-use super::{Feed, FeedChapters, FeedEpisode, Fetched, chapters_in};
+use super::{Feed, FeedChapters, FeedEpisode, Fetched, Reach, chapters_in};
 use crate::store::{Audio, Chapter, NotesFormat, Source, Synced};
 
 const SITE: &str = "https://www.youtube.com/";
 const FIRST_VIDEOS: usize = 200;
 const NEXT_VIDEOS: usize = 30;
 const MOST_VIDEOS: usize = 1000;
+const OLDER_VIDEOS: usize = 200;
+const ALL_VIDEOS: usize = 100_000;
 /// How many of the newest videos to remember: some may be deleted.
 const MARKS: usize = 10;
 const PLAYLIST_VIDEOS: usize = 1000;
 const LISTS_AT_ONCE: usize = 2;
 const WAIT: Duration = Duration::from_secs(120);
+const LONG_WAIT: Duration = Duration::from_secs(15 * 60);
 /// One file over plain HTTP, and rather what every player knows.
 const FORMAT: &str = "ba[ext=m4a][protocol^=http]/ba[protocol^=http]/b[protocol^=http]";
 /// The other clients need a script run, which takes a phone most of a minute.
@@ -136,35 +139,51 @@ impl YouTube {
         Self { program, slots }
     }
 
-    pub async fn fetch(&self, path: &str, known: &Synced) -> Result<Fetched> {
+    pub async fn fetch(&self, path: &str, known: &Synced, reach: Reach) -> Result<Fetched> {
         let address = address(path);
-        let known = match known {
-            Synced::YouTube { newest } => &newest[..],
-            _ => &[],
+        let (known, before) = match known {
+            Synced::YouTube { newest, depth } => (&newest[..], Some(*depth)),
+            _ => (&[][..], None),
         };
-        let (pages, counts) = if path.starts_with("playlist") {
-            (vec![address], &[PLAYLIST_VIDEOS][..])
-        } else {
-            let tabs = ["videos", "streams"].map(|tab| format!("{address}/{tab}"));
-            let counts = match known.is_empty() {
-                true => &[FIRST_VIDEOS][..],
-                false => &[NEXT_VIDEOS, FIRST_VIDEOS, MOST_VIDEOS],
-            };
-            (tabs.to_vec(), counts)
+        let is_playlist = path.starts_with("playlist");
+        let pages = match is_playlist {
+            true => vec![address],
+            false => ["videos", "streams"]
+                .map(|tab| format!("{address}/{tab}"))
+                .to_vec(),
+        };
+        let counts = match reach {
+            Reach::All => vec![ALL_VIDEOS],
+            Reach::Older => {
+                let depth = before.flatten().map_or(0, |depth| depth as usize);
+                vec![depth + OLDER_VIDEOS]
+            }
+            Reach::New if is_playlist => vec![PLAYLIST_VIDEOS],
+            Reach::New if known.is_empty() => vec![FIRST_VIDEOS],
+            Reach::New => vec![NEXT_VIDEOS, FIRST_VIDEOS, MOST_VIDEOS],
         };
         let _slot = self.slots.acquire().await;
-        let mut lists = vec![];
+        let (mut lists, mut listed) = (vec![], 0);
         for count in counts {
-            lists = self.list(&pages, *count).await?;
-            if lists.iter().all(|list| reaches(list, known, *count)) {
+            lists = self.list(&pages, count).await?;
+            listed = count;
+            if lists.iter().all(|list| reaches(list, known, count)) {
                 break;
             }
         }
+        let is_all = lists.iter().all(|list| entries(list).len() < listed);
+        let depth = match before {
+            _ if is_all => None,
+            Some(None) => None,
+            before => Some((listed as u32).max(before.flatten().unwrap_or(0))),
+        };
         let newest = lists.iter().flat_map(marks).collect();
-        Ok(Fetched::Feed(feed(&lists)?, Synced::YouTube { newest }))
+        let synced = Synced::YouTube { newest, depth };
+        Ok(Fetched::Feed(feed(&lists)?, synced))
     }
 
     async fn list(&self, pages: &[String], count: usize) -> Result<Vec<Value>> {
+        let wait = if count > MOST_VIDEOS { LONG_WAIT } else { WAIT };
         let count = format!("--playlist-end={count}");
         let mut args = vec![
             "--flat-playlist",
@@ -173,7 +192,7 @@ impl YouTube {
             "--",
         ];
         args.extend(pages.iter().map(String::as_str));
-        self.run(&args).await
+        self.run(&args, wait).await
     }
 
     /// The channel of a video, with only that one.
@@ -206,9 +225,9 @@ impl YouTube {
 
     async fn video(&self, page: &str) -> Result<Value> {
         let args = ["--no-playlist", "--format", FORMAT, "--", page];
-        let (mut answers, said) = self.ask(&[&[QUICK][..], &args].concat()).await?;
+        let (mut answers, said) = self.ask(&[&[QUICK][..], &args].concat(), WAIT).await?;
         if answers.is_empty() && !is_refusal(&said) {
-            answers = self.run(&args).await?;
+            answers = self.run(&args, WAIT).await?;
         }
         match answers.into_iter().next() {
             Some(video) => Ok(video),
@@ -216,8 +235,8 @@ impl YouTube {
         }
     }
 
-    async fn run(&self, args: &[&str]) -> Result<Vec<Value>> {
-        let (answers, said) = self.ask(args).await?;
+    async fn run(&self, args: &[&str], wait: Duration) -> Result<Vec<Value>> {
+        let (answers, said) = self.ask(args, wait).await?;
         if answers.is_empty() {
             bail!(complaint(&said));
         }
@@ -225,7 +244,7 @@ impl YouTube {
     }
 
     /// What `yt-dlp` says of each address, but for those it can say nothing of, and its complaints.
-    async fn ask(&self, args: &[&str]) -> Result<(Vec<Value>, String)> {
+    async fn ask(&self, args: &[&str], wait: Duration) -> Result<(Vec<Value>, String)> {
         let mut command = self.command().await?;
         command
             .args(["--ignore-config", "--dump-single-json"])
@@ -234,7 +253,7 @@ impl YouTube {
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let output = match timeout(WAIT, command.output()).await {
+        let output = match timeout(wait, command.output()).await {
             Err(_) => bail!("YouTube took too long to answer"),
             Ok(Err(e)) if e.kind() == ErrorKind::NotFound => {
                 bail!("YouTube podcasts need yt-dlp, which is not installed")
@@ -303,17 +322,20 @@ fn plain(value: &Value) -> String {
     html_escape::encode_text(value.as_str().unwrap_or_default().trim()).into_owned()
 }
 
+fn entries(list: &Value) -> &[Value] {
+    list["entries"].as_array().map_or(&[], Vec::as_slice)
+}
+
 /// Whether a list goes back to a video that was there before, or has them all.
 fn reaches(list: &Value, known: &[String], count: usize) -> bool {
-    let entries = list["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    let entries = entries(list);
     let mut ids = entries.iter().filter_map(|video| video["id"].as_str());
     entries.len() < count || ids.any(|id| known.iter().any(|known| known == id))
 }
 
 /// The newest videos. Those yet to come can stay first for long.
 fn marks(list: &Value) -> Vec<String> {
-    let entries = list["entries"].as_array().into_iter().flatten();
-    (entries.filter(|video| is_over(video)))
+    (entries(list).iter().filter(|video| is_over(video)))
         .filter_map(|video| text(&video["id"]))
         .take(MARKS)
         .collect()

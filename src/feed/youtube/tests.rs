@@ -57,7 +57,7 @@ async fn lists_channels() {
         &channel(&[("b", 20), ("a", 10), ("b", 20)]),
         no_streams,
     );
-    let first = youtube.fetch("@show", &Synced::default()).await;
+    let first = youtube.fetch("@show", &Synced::default(), Reach::New).await;
     let Fetched::Feed(feed, known) = first.unwrap() else {
         panic!("no feed")
     };
@@ -72,7 +72,10 @@ async fn lists_channels() {
     assert_eq!(one.audio[0].url, "https://www.youtube.com/watch?v=b");
     assert!(one.audio[0].is_page);
 
-    youtube.fetch("channel/UCabc", &known).await.unwrap();
+    youtube
+        .fetch("channel/UCabc", &known, Reach::New)
+        .await
+        .unwrap();
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     let asked: Vec<_> = asked.lines().collect();
     assert!(asked[0].contains("--playlist-end=200 "));
@@ -83,7 +86,7 @@ async fn lists_channels() {
 
     say(&dir, "null\n", no_streams);
     let error = youtube
-        .fetch("@show", &known)
+        .fetch("@show", &known, Reach::New)
         .await
         .unwrap_err()
         .to_string();
@@ -187,14 +190,17 @@ async fn goes_back_to_what_it_knows() {
         counts.collect::<Vec<usize>>()
     };
     let read = async |known: &Synced| {
-        let read = youtube.fetch("channel/UCabc", known).await.unwrap();
+        let read = youtube
+            .fetch("channel/UCabc", known, Reach::New)
+            .await
+            .unwrap();
         let Fetched::Feed(_, marks) = read else {
             panic!("no feed")
         };
         marks
     };
     say(&dir, &videos(0, 40), "");
-    let known = read(&Synced::default()).await;
+    let known = read(&Synced::Never).await;
     assert_eq!(counts(), [200]);
     say(&dir, &videos(5, 45), "");
     read(&known).await;
@@ -227,5 +233,47 @@ async fn reads_one_video() {
     video["live_status"] = "is_upcoming".into();
     say(&dir, &video.to_string(), "");
     assert!(youtube.single("abc").await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn goes_further_back() {
+    let dir = temp_dir("older");
+    let youtube = fake(&dir);
+    let ids: Vec<_> = (0..450u64).rev().map(|i| (format!("v{i}"), i)).collect();
+    let listing = |count: usize| {
+        let some = ids[..count].iter().map(|(id, at)| (id.as_str(), *at));
+        say(&dir, &channel(&some.collect::<Vec<_>>()), "");
+    };
+    let read = async |known: &Synced, reach: Reach| {
+        let read = youtube.fetch("channel/UCabc", known, reach).await.unwrap();
+        let Fetched::Feed(feed, synced) = read else {
+            panic!("no feed")
+        };
+        let Synced::YouTube { depth, .. } = synced else {
+            panic!("{synced:?}")
+        };
+        (feed.episodes.len(), depth, synced)
+    };
+    listing(200);
+    let (_, depth, known) = read(&Synced::Never, Reach::New).await;
+    assert_eq!(depth, Some(200));
+    listing(30);
+    let (_, depth, known) = read(&known, Reach::New).await;
+    assert_eq!(depth, Some(200));
+    listing(400);
+    let (count, depth, known) = read(&known, Reach::Older).await;
+    assert_eq!((count, depth), (400, Some(400)));
+    listing(450);
+    let (count, depth, known) = read(&known, Reach::Older).await;
+    assert_eq!((count, depth), (450, None));
+    listing(30);
+    assert_eq!(read(&known, Reach::New).await.1, None);
+    listing(450);
+    assert_eq!(read(&known, Reach::All).await.1, None);
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    for (line, count) in asked.lines().zip([200, 30, 400, 600, 30, ALL_VIDEOS]) {
+        assert!(line.contains(&format!("--playlist-end={count} ")), "{line}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

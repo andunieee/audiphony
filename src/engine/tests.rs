@@ -681,3 +681,107 @@ fn reads_nostr_web_addresses() {
     assert!(look("/other").is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn gets_older_episodes_on_sight() {
+    use crate::{
+        app::{Route, use_app},
+        feed::youtube::tests::{channel, fake, say},
+        ui::theme,
+    };
+    use freya::{prelude::*, router::*};
+
+    let dir = temp_dir("older");
+    let tool = dir.join("tool");
+    let youtube = fake(&tool);
+    let net = Net {
+        youtube,
+        ..Net::new(http_client().unwrap())
+    };
+    let engine = Engine::with(&dir.join("data"), net).unwrap();
+    let rt = Runtime::new().unwrap();
+    let library = engine.library();
+    let old = now() - 90 * 24 * 60 * 60;
+    say(&tool, &channel(&[("c", old), ("b", old - 1)]), "");
+    let id = rt.block_on(engine.subscribe("@show".into())).unwrap();
+    let podcast = || library.podcast(id).unwrap().unwrap();
+    let count = || library.episodes_of(id).unwrap().len();
+    assert_eq!((podcast().depth(), count()), (None, 2));
+
+    let newest = vec!["c".to_owned()];
+    let depth = Some(2);
+    let synced = Synced::YouTube { newest, depth };
+    library.change_podcast(id, |p| p.synced = synced).unwrap();
+    let more = [("c", old), ("b", old - 1), ("a", old - 2)];
+    say(&tool, "", "ERROR: [youtube] x: No luck");
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(move || {
+            RouterConfig::default().with_initial_path(Route::Podcast { id: id.0 })
+        })
+        .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(390., 844.), |_| {}, 1.);
+    let settle = |runner: &mut freya_testing::TestingRunner| {
+        runner.sync_and_update();
+        runner.poll(Duration::from_millis(10), Duration::from_millis(700));
+        runner.sync_and_update();
+    };
+    settle(&mut runner);
+    assert!(podcast().error.is_some());
+    let asked = || std::fs::read_to_string(tool.join("asked")).unwrap();
+    let tries = asked().lines().count();
+    settle(&mut runner);
+    assert_eq!(asked().lines().count(), tries);
+    if let Some(path) = std::env::var_os("OLDER_SHOT") {
+        runner.render_to_file(path);
+    }
+    say(&tool, &channel(&more), "");
+    let button = runner.find(|node, element| {
+        let label = Label::try_downcast(element)?;
+        (label.text.starts_with("Try again")).then(|| node.layout().area.center())
+    });
+    let at = button.unwrap();
+    let at = (f64::from(at.x), f64::from(at.y));
+    runner.press_touch_at(at);
+    runner.release_touch_at(at);
+    settle(&mut runner);
+    assert_eq!((podcast().depth(), count()), (None, 3));
+
+    let newest = vec!["c".to_owned()];
+    let synced = Synced::YouTube { newest, depth };
+    library.change_podcast(id, |p| p.synced = synced).unwrap();
+    engine.changed();
+    settle(&mut runner);
+    assert_eq!(podcast().depth(), None);
+    assert!(library.inbox().unwrap().is_empty() && engine.take_news().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fetches_everything_again() {
+    let dir = temp_dir("all");
+    let server = Server::start();
+    server.serve_feed(&["one", "two"]);
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let library = engine.library();
+    let feed = format!("{}/feed", server.url);
+    let id = rt.block_on(engine.subscribe(feed)).unwrap();
+    let one = library.episodes_of(id).unwrap()[0].episode.id;
+    library.save_progress(one, 5_000, None).unwrap();
+    server.serve_feed(&["one", "two", "three"]);
+    let mut notices = engine.notices();
+    engine.fetch_all(id);
+    wait("the end", || {
+        let notice = notices.try_recv();
+        notice.is_ok_and(|notice| notice.text.ends_with("1 episode was missing"))
+    });
+    assert!(!engine.is_fetching(id));
+    let kept = library.episode(one).unwrap().unwrap();
+    assert_eq!(kept.episode.position_ms, 5_000);
+    let _ = std::fs::remove_dir_all(dir);
+}

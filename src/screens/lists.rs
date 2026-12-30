@@ -13,7 +13,12 @@ fn list(header: Rect, episodes: Vec<EpisodeView>, kind: ListKind, nothing: &str)
     let content = if episodes.is_empty() {
         empty(nothing).into_element()
     } else {
-        EpisodeList { episodes, kind }.into_element()
+        EpisodeList {
+            episodes,
+            kind,
+            older: None,
+        }
+        .into_element()
     };
     rect()
         .expanded()

@@ -29,6 +29,17 @@ impl Net {
     }
 }
 
+/// What to ask a source for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    /// What changed since the last time.
+    New,
+    /// Some more of what is older than all there is.
+    Older,
+    /// Everything, as if it was never read.
+    All,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Fetched {
     NotModified,
@@ -183,11 +194,15 @@ impl Source {
         }
     }
 
-    pub async fn fetch(&self, net: &Net, known: &Synced) -> Result<Fetched> {
+    pub async fn fetch(&self, net: &Net, known: &Synced, reach: Reach) -> Result<Fetched> {
+        let known = match reach {
+            Reach::All => &Synced::Never,
+            _ => known,
+        };
         match self {
             Source::Rss { url } => rss::fetch(&net.http, url, known).await,
             Source::Nostr { pubkey, relays } => net.nostr.fetch(pubkey, relays, known).await,
-            Source::YouTube { path } => net.youtube.fetch(path, known).await,
+            Source::YouTube { path } => net.youtube.fetch(path, known, reach).await,
             Source::Folder { place } => folder::fetch(place, known).await,
         }
     }

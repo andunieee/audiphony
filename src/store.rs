@@ -5,6 +5,14 @@ impl Podcast {
     pub fn is_partial(&self) -> bool {
         self.synced == Synced::Never
     }
+
+    /// How far back it was read, if there can be more.
+    pub fn depth(&self) -> Option<u32> {
+        match self.synced {
+            Synced::YouTube { depth, .. } => depth,
+            _ => None,
+        }
+    }
 }
 
 #[orangedb::schema]
@@ -44,7 +52,11 @@ pub mod schema {
         /// The time of the last event of each relay.
         Nostr { relays: Vec<(String, u32)> },
         /// The ids of the newest videos.
-        YouTube { newest: Vec<String> },
+        /// `depth` is how many of the newest were listed, `None` once that is all.
+        YouTube {
+            newest: Vec<String>,
+            depth: Option<u32>,
+        },
         /// Changes along with the files.
         Folder { fingerprint: String },
     }

@@ -22,7 +22,7 @@ use crate::{
     USER_AGENT, antennapod,
     downloads::tag_of,
     feed::{
-        Feed, Fetched, Net, Single, Target, folder, opml, parse_chapters,
+        Feed, Fetched, Net, Reach, Single, Target, folder, opml, parse_chapters,
         search::{self, Found},
     },
     library::{EpisodeView, Library, now},
@@ -72,6 +72,8 @@ struct Inner {
     /// Covers of search results, dropped at the next start.
     previews: PathBuf,
     looked_at: Previews,
+    /// Those that more than the news is being fetched of.
+    fetching: Mutex<HashSet<PodcastId>>,
     last_search: Mutex<Option<(String, Vec<Found>)>>,
     player: Player,
     changes: watch::Sender<u64>,
@@ -143,6 +145,7 @@ impl Engine {
             covers,
             previews,
             looked_at: Previews::default(),
+            fetching: Mutex::default(),
             last_search: Mutex::default(),
             player,
             changes,
@@ -281,7 +284,9 @@ impl Engine {
     }
 
     async fn fetch_whole(&self, source: &Source) -> Result<(Source, Feed, Synced)> {
-        let fetched = source.fetch(&self.0.net, &Synced::default()).await?;
+        let fetched = source
+            .fetch(&self.0.net, &Synced::Never, Reach::New)
+            .await?;
         let Fetched::Feed(feed, synced) = fetched else {
             bail!("The server sent no feed");
         };
@@ -479,6 +484,77 @@ impl Engine {
                 engine.fetch_covers().await;
             });
         }
+    }
+
+    pub fn is_fetching(&self, id: PodcastId) -> bool {
+        self.0.fetching.lock().unwrap().contains(&id)
+    }
+
+    /// Gets more of the older episodes, if the podcast has a `depth`.
+    pub fn load_older(&self, id: PodcastId) {
+        self.fetch_more(id, Reach::Older);
+    }
+
+    /// Reads a podcast as if it was never read, for what is missing or changed.
+    pub fn fetch_all(&self, id: PodcastId) {
+        self.fetch_more(id, Reach::All);
+    }
+
+    fn fetch_more(&self, id: PodcastId, reach: Reach) {
+        if !self.0.fetching.lock().unwrap().insert(id) {
+            return;
+        }
+        self.changed();
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            let result = match engine.preview(id) {
+                Some(preview) => engine.add_to_preview(&preview, reach).await,
+                None => engine.add_to_podcast(id, reach).await,
+            };
+            engine.0.fetching.lock().unwrap().remove(&id);
+            match result {
+                Ok(_) if reach != Reach::All => {}
+                Ok(0) => engine.notice("Fetched everything, nothing was missing", false),
+                Ok(1) => engine.notice("Fetched everything, 1 episode was missing", false),
+                Ok(n) => engine.notice(
+                    format!("Fetched everything, {n} episodes were missing"),
+                    false,
+                ),
+                Err(e) => engine.notice(format!("{e:#}"), true),
+            }
+            engine.changed();
+            engine.fetch_covers().await;
+        });
+    }
+
+    async fn add_to_preview(&self, preview: &Preview, reach: Reach) -> Result<usize> {
+        let podcast = &preview.podcast;
+        let fetched = (podcast.source).fetch(&self.0.net, &podcast.synced, reach);
+        let looked_at = &self.0.looked_at;
+        match fetched.await {
+            Ok(Fetched::Feed(feed, synced)) => looked_at.complete(podcast.id, feed, synced),
+            Ok(Fetched::NotModified) => {}
+            Err(e) => {
+                let error = Some(format!("{e:#}"));
+                looked_at.change(podcast.id, |preview| preview.podcast.error = error);
+                return Err(e);
+            }
+        }
+        Ok(0)
+    }
+
+    /// Gives how many episodes there are more.
+    async fn add_to_podcast(&self, id: PodcastId, reach: Reach) -> Result<usize> {
+        let Some(podcast) = self.library().podcast(id)? else {
+            return Ok(0);
+        };
+        let before = self.library().episodes_of(id)?.len();
+        if let Err(e) = self.check(&podcast, reach).await {
+            self.library().set_checked(id, Some(format!("{e:#}")))?;
+            return Err(e);
+        }
+        let after = self.library().episodes_of(id)?.len();
+        Ok(after.saturating_sub(before))
     }
 
     /// Does something with an episode, which keeps it if it was only looked at.
@@ -796,7 +872,7 @@ impl Engine {
     }
 
     async fn refresh_one(&self, podcast: Podcast) {
-        let result = self.check(&podcast).await;
+        let result = self.check(&podcast, Reach::New).await;
         match result {
             Ok(new) if new.is_empty() => {}
             Ok(new) => {
@@ -822,8 +898,12 @@ impl Engine {
         self.changed();
     }
 
-    async fn check(&self, podcast: &Podcast) -> Result<Vec<String>> {
-        match podcast.source.fetch(&self.0.net, &podcast.synced).await? {
+    async fn check(&self, podcast: &Podcast, reach: Reach) -> Result<Vec<String>> {
+        match podcast
+            .source
+            .fetch(&self.0.net, &podcast.synced, reach)
+            .await?
+        {
             Fetched::NotModified => {
                 self.library().set_checked(podcast.id, None)?;
                 Ok(vec![])

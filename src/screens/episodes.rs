@@ -94,6 +94,7 @@ impl Component for EpisodesScreen {
                     EpisodeList {
                         episodes,
                         kind: ListKind::Episodes,
+                        older: None,
                     }
                     .into_element()
                 },

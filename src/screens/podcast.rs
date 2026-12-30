@@ -2,13 +2,13 @@ use freya::{icons::lucide, prelude::*, router::RouterContext};
 
 use super::add::subscribed;
 use super::episodes::FindBar;
-use super::row::{EpisodeList, ListKind};
+use super::row::{EpisodeList, ListKind, Older};
 use crate::{
     app::Route,
     fmt,
     library::{Filter, arrange},
     previews::is_preview,
-    store::{Arrivals, Podcast, PodcastId},
+    store::{Arrivals, Podcast, PodcastId, Sort},
     system,
     ui::*,
 };
@@ -235,6 +235,19 @@ impl Component for PodcastScreen {
                 )
                 .into_element(),
             ];
+            let fetcher = engine.clone();
+            content.push(
+                setting(
+                    "Fetch everything again",
+                    "For episodes that are missing or changed. Your progress stays",
+                    if engine.is_fetching(id) {
+                        CircularLoader::new().size(22.).into_element()
+                    } else {
+                        text_button("Fetch", false, move || fetcher.fetch_all(id)).into_element()
+                    },
+                )
+                .into_element(),
+            );
             content.extend(information(&podcast));
             content.extend([
                 rect()
@@ -283,6 +296,13 @@ impl Component for PodcastScreen {
         } else if episodes.is_empty() {
             empty("This podcast has no episodes.").into_element()
         } else {
+            let is_plain = query.read().trim().is_empty() && filter() == Filter::All;
+            let older = podcast.depth().map(|depth| Older {
+                podcast: id,
+                depth,
+                first: podcast.sort == Sort::Oldest,
+                at_once: is_plain && podcast.sort == Sort::Newest,
+            });
             let shown = arrange(episodes, &query.read(), filter(), podcast.sort);
             let sorter = engine.clone();
             rect()
@@ -298,11 +318,18 @@ impl Component for PodcastScreen {
                 })
                 .child(rect().width(Size::fill()).height(Size::flex(1.)).child(
                     if shown.is_empty() {
-                        empty("No episodes like that.").into_element()
+                        rect()
+                            .expanded()
+                            .center()
+                            .spacing(12.)
+                            .child(line("No episodes like that.", 15., colors.dim))
+                            .maybe_child(older)
+                            .into_element()
                     } else {
                         EpisodeList {
                             episodes: shown,
                             kind: ListKind::Podcast,
+                            older,
                         }
                         .into_element()
                     },

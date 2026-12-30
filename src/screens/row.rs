@@ -9,7 +9,7 @@ use crate::{
     fmt,
     library::{EpisodeView, Move},
     player::{Command, Status},
-    store::EpisodeId,
+    store::{EpisodeId, PodcastId},
     ui::*,
 };
 
@@ -29,6 +29,53 @@ pub enum ListKind {
     Queue,
     Downloads,
     History,
+}
+
+/// The older episodes that are not there yet, after the others or before them.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Older {
+    pub podcast: PodcastId,
+    pub depth: u32,
+    pub first: bool,
+    /// Whether to get them as soon as the row is seen.
+    pub at_once: bool,
+}
+
+impl Component for Older {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let id = self.podcast;
+        let failed = loaded(engine.podcast(id)).is_some_and(|podcast| podcast.error.is_some());
+        let due = (self.at_once && !failed).then_some(self.depth);
+        use_side_effect_with_deps(&due, {
+            let engine = engine.clone();
+            move |due| {
+                if due.is_some() {
+                    engine.load_older(id);
+                }
+            }
+        });
+        let row = rect()
+            .horizontal()
+            .width(Size::fill())
+            .height(Size::px(64.))
+            .center()
+            .spacing(12.);
+        if engine.is_fetching(id) {
+            row.child(CircularLoader::new().size(20.)).child(line(
+                "Getting older episodes…",
+                14.,
+                colors().dim,
+            ))
+        } else {
+            let text = if failed {
+                "Try again to get older episodes"
+            } else {
+                "Get older episodes"
+            };
+            row.child(text_button(text, false, move || engine.load_older(id)))
+        }
+    }
 }
 
 /// A row of the queue on its way to another place.
@@ -53,6 +100,7 @@ fn finger(e: &Event<PointerEventData>) -> Option<u64> {
 pub struct EpisodeList {
     pub episodes: Vec<EpisodeView>,
     pub kind: ListKind,
+    pub older: Option<Older>,
 }
 
 impl Component for EpisodeList {
@@ -106,7 +154,9 @@ impl Component for EpisodeList {
             episodes.insert(to, view);
             lifted = Some((to, (top - to as f64 * row) as f32));
         }
-        let length = episodes.len();
+        let older = self.older;
+        let length = episodes.len() + usize::from(older.is_some());
+        let skipped = usize::from(older.is_some_and(|older| older.first));
         rect()
             .expanded()
             .on_sized(move |e: Event<SizedEventData>| {
@@ -134,9 +184,22 @@ impl Component for EpisodeList {
             .on_touch_cancel(move |_| drag.set_if_modified(None))
             .child(
                 VirtualScrollView::new_with_data_controlled(
-                    (episodes, lifted),
-                    move |item, (episodes, lifted): &(Vec<EpisodeView>, Option<(usize, f32)>)| {
-                        let view = episodes[item.index].clone();
+                    (episodes, lifted, older),
+                    move |item,
+                          (episodes, lifted, _): &(
+                        Vec<EpisodeView>,
+                        Option<(usize, f32)>,
+                        Option<Older>,
+                    )| {
+                        let at = item.index.checked_sub(skipped);
+                        let Some(view) = at.and_then(|at| episodes.get(at)).cloned() else {
+                            return rect()
+                                .key("older")
+                                .width(Size::fill())
+                                .height(Size::px(item.size))
+                                .center()
+                                .maybe_child(older);
+                        };
                         let id = view.episode.id;
                         let lifted = lifted.filter(|(index, _)| *index == item.index);
                         let handle = (kind == ListKind::Queue).then(|| {
