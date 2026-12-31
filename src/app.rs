@@ -76,13 +76,11 @@ pub fn app(engine: Result<Engine, String>) -> Element {
 /// Provides the engine and what it tells to the screens.
 pub fn use_app(engine: Engine) {
     let refresh = use_state(|| 0u64);
-    let refreshing = use_state(|| false);
     let downloading = use_state(Default::default);
     let playing = use_state(|| engine.player().state().borrow().clone());
     let current = use_state(|| current_of(&engine.player().state().borrow()));
     let wide = use_state(|| false);
     use_provide_context(move || Refresh(refresh));
-    use_provide_context(move || Refreshing(refreshing));
     use_provide_context(move || Downloading(downloading));
     use_provide_context(move || Playing(playing));
     use_provide_context(move || Current(current));
@@ -91,11 +89,11 @@ pub fn use_app(engine: Engine) {
     use_provide_context(move || Asking(asking));
     let picked = use_state(Vec::new);
     use_provide_context(move || Picked(picked));
+    use_browsing();
     let shared = use_state(|| None);
     use_provide_context(move || Shared(shared));
     use_hook(|| {
         follow(engine.changes(), refresh);
-        follow(engine.refreshing(), refreshing);
         follow(engine.progress(), downloading);
         let mut states = engine.player().state();
         let (mut playing, mut current) = (playing, current);
@@ -149,31 +147,32 @@ pub enum Route {
         Episode { id: u64 },
         #[route("/queue", QueueScreen)]
         Queue,
-        #[route("/downloads", DownloadsScreen)]
-        Downloads,
-        #[route("/history", HistoryScreen)]
-        History,
         #[route("/player", PlayerScreen)]
         Player,
         #[route("/settings", SettingsScreen)]
         Settings,
+        #[route("/settings/swipes", SwipesScreen)]
+        Swipes,
+        #[route("/settings/log", LogScreen)]
+        Log,
 }
 
-const TABS: [(Route, &str, fn() -> Bytes); 5] = [
+const TABS: [(Route, &str, fn() -> Bytes); 4] = [
     (Route::Inbox, "Inbox", lucide::inbox),
     (Route::Podcasts, "Podcasts", lucide::podcast),
     (Route::Queue, "Queue", lucide::list_music),
-    (Route::Downloads, "Downloads", lucide::download),
-    (Route::History, "History", lucide::history),
+    (Route::Episodes, "Episodes", lucide::library),
 ];
 
 impl Route {
     fn tab(&self) -> Option<Route> {
         match self {
-            Route::Archived | Route::Add | Route::Episodes | Route::Podcast { .. } => {
-                Some(Route::Podcasts)
-            }
-            Route::Episode { .. } | Route::Player | Route::Settings => None,
+            Route::Archived | Route::Add | Route::Podcast { .. } => Some(Route::Podcasts),
+            Route::Episode { .. }
+            | Route::Player
+            | Route::Settings
+            | Route::Swipes
+            | Route::Log => None,
             tab => Some(tab.clone()),
         }
     }

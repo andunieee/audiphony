@@ -77,6 +77,7 @@ impl Preview {
             cover: self.podcast.image.clone(),
             duration_ms: item.duration_ms,
             queued: false,
+            hidden: false,
             download: None,
         })
     }

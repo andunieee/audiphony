@@ -1,6 +1,9 @@
 use freya::{icons::lucide, prelude::*};
 
-use super::row::{EpisodeList, ListKind};
+use super::{
+    pull::Pull,
+    row::{EpisodeList, ListKind},
+};
 use crate::{
     app::{Route, open},
     fmt,
@@ -9,8 +12,8 @@ use crate::{
     ui::*,
 };
 
-fn list(header: Rect, episodes: Vec<EpisodeView>, kind: ListKind, nothing: &str) -> Rect {
-    let content = if episodes.is_empty() {
+fn episode_list(episodes: Vec<EpisodeView>, kind: ListKind, nothing: &str) -> Element {
+    if episodes.is_empty() {
         empty(nothing).into_element()
     } else {
         EpisodeList {
@@ -19,7 +22,10 @@ fn list(header: Rect, episodes: Vec<EpisodeView>, kind: ListKind, nothing: &str)
             older: None,
         }
         .into_element()
-    };
+    }
+}
+
+fn under(header: Rect, content: impl IntoElement) -> Rect {
     rect()
         .expanded()
         .content(Content::flex())
@@ -30,27 +36,6 @@ fn list(header: Rect, episodes: Vec<EpisodeView>, kind: ListKind, nothing: &str)
                 .height(Size::flex(1.))
                 .child(content),
         )
-}
-
-/// Checks every podcast for new episodes.
-#[derive(PartialEq)]
-pub struct RefreshButton;
-
-impl Component for RefreshButton {
-    fn render(&self) -> impl IntoElement {
-        let engine = use_engine();
-        if use_consume::<Refreshing>().0() {
-            rect()
-                .width(Size::px(36.))
-                .height(Size::px(36.))
-                .center()
-                .child(CircularLoader::new().size(20.))
-        } else {
-            icon_button(lucide::refresh_cw(), colors().text, move || {
-                engine.refresh()
-            })
-        }
-    }
 }
 
 /// The settings have no tab in the bottom bar.
@@ -78,13 +63,15 @@ impl Component for InboxScreen {
                 .into_element(),
             );
         }
-        buttons.push(RefreshButton.into_element());
         buttons.extend(settings_button(wide));
-        list(
+        let nothing = "Nothing new. Episodes that come out from now on show up here.";
+        under(
             header("Inbox", false, buttons),
-            episodes,
-            ListKind::Inbox,
-            "Nothing new. Episodes that come out from now on show up here.",
+            Pull {
+                podcast: None,
+                enabled: true,
+                child: episode_list(episodes, ListKind::Inbox, nothing),
+            },
         )
     }
 }
@@ -119,62 +106,27 @@ impl Component for QueueScreen {
             };
             buttons.push(icon_button(glyph, colors.text, move || clearing.toggle()).into_element());
         }
-        list(
+        let nothing = "The queue is empty. What you add to it plays after the current episode.";
+        under(
             header("Queue", false, buttons),
-            episodes,
-            ListKind::Queue,
-            "The queue is empty. What you add to it plays after the current episode.",
+            episode_list(episodes, ListKind::Queue, nothing),
         )
     }
 }
 
+/// What was fetched, and what could not be.
 #[derive(PartialEq)]
-pub struct HistoryScreen;
+pub struct LogScreen;
 
-impl Component for HistoryScreen {
+impl Component for LogScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        list(
-            header("History", false, vec![]),
-            loaded(engine.library().history()),
-            ListKind::History,
-            "You have not played anything yet.",
-        )
-    }
-}
-
-#[derive(PartialEq)]
-pub struct DownloadsScreen;
-
-impl Component for DownloadsScreen {
-    fn render(&self) -> impl IntoElement {
-        let engine = use_library();
-        let mut tab = use_state(|| 0usize);
-        let top = rect()
-            .width(Size::fill())
-            .child(header("Downloads", false, vec![]))
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding((0., 20., 10., 20.))
-                    .child(segmented(&["Episodes", "Log"], tab(), move |i| tab.set(i))),
-            );
-        if tab() == 0 {
-            return list(
-                top,
-                loaded(engine.library().downloads()),
-                ListKind::Downloads,
-                "No downloads.",
-            );
-        }
         let log = loaded(engine.library().log());
+        let top = rect().expanded().child(header("Log", true, vec![]));
         if log.is_empty() {
-            return rect()
-                .expanded()
-                .child(top)
-                .child(empty("The log is empty."));
+            return top.child(empty("The log is empty."));
         }
-        rect().expanded().child(top).child(
+        top.child(
             VirtualScrollView::new_with_data(log.clone(), |item, log: &Vec<LogEntry>| {
                 log_row(&log[item.index], item.size)
             })

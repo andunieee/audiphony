@@ -16,7 +16,7 @@ use tokio::{
     fs,
     io::AsyncWriteExt,
     runtime::Runtime,
-    sync::{Semaphore, broadcast, watch},
+    sync::{Semaphore, broadcast, oneshot, watch},
     task::{AbortHandle, JoinSet},
     time::Instant,
 };
@@ -209,10 +209,6 @@ impl Engine {
 
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.0.progress.subscribe()
-    }
-
-    pub fn refreshing(&self) -> watch::Receiver<bool> {
-        self.0.refreshing.subscribe()
     }
 
     pub fn notices(&self) -> broadcast::Receiver<Notice> {
@@ -849,12 +845,23 @@ impl Engine {
         });
     }
 
-    pub fn refresh(&self) {
+    /// Checks a podcast for new episodes, or all of them, and tells when that is done.
+    pub fn refresh(&self, podcast: Option<PodcastId>) -> oneshot::Receiver<()> {
         let engine = self.clone();
+        let (done, told) = oneshot::channel();
         self.0.rt.spawn(async move {
-            engine.refresh_where(|_, _| true).await;
+            if let Some(id) = podcast {
+                engine.check_again(id).await;
+            } else {
+                let _ = (engine.0.refreshing.subscribe())
+                    .wait_for(|refreshing| !refreshing)
+                    .await;
+                engine.refresh_where(|_, _| true).await;
+            }
+            let _ = done.send(());
             engine.fetch_covers().await;
         });
+        told
     }
 
     /// Refreshes while the app is not open. Gives what is new since the user last looked.

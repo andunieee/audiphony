@@ -1,6 +1,13 @@
 use freya::prelude::*;
 
-use crate::{engine::Engine, fmt, state::Settings, system, ui::*};
+use crate::{
+    app::{Route, open},
+    engine::Engine,
+    fmt,
+    state::Settings,
+    system,
+    ui::*,
+};
 
 const ENDINGS: [(u16, &str); 5] = [
     (0, "Off"),
@@ -74,6 +81,15 @@ impl Component for SettingsScreen {
             )
             .into_element(),
             setting(
+                "Remove from the queue once played",
+                "Or else episodes stay in it, marked as played",
+                toggle(
+                    settings.unqueue_played,
+                    set(&engine, |s, on| s.unqueue_played = on),
+                ),
+            )
+            .into_element(),
+            setting(
                 "Favorite episodes",
                 "Shows a star on each episode to mark it with",
                 toggle(
@@ -83,6 +99,22 @@ impl Component for SettingsScreen {
             )
             .into_element(),
         ];
+        content.push(
+            setting(
+                "Swiping episodes",
+                "What it does to the left and to the right in each list",
+                text_button("Change", false, || open(Route::Swipes)),
+            )
+            .into_element(),
+        );
+        content.push(
+            setting(
+                "Log",
+                "Checks for new episodes and downloads, with what went wrong",
+                text_button("Open", false, || open(Route::Log)),
+            )
+            .into_element(),
+        );
         #[cfg(target_os = "android")]
         content.push(
             setting(

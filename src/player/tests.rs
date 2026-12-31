@@ -121,11 +121,80 @@ fn goes_on_with_the_queue() {
     s.tell(Update::Ended);
     assert_eq!(s.playing(), Some(s.ids[1]));
     assert!(s.library.episode(s.ids[0]).unwrap().unwrap().episode.played);
-    assert!(s.library.queue_ids().is_empty());
+    assert_eq!(s.library.queue_ids(), [s.ids[1]]);
     s.tell(Update::Loaded);
     s.tell(Update::Ended);
     assert_eq!(s.state().status, Status::Idle);
     assert_eq!(s.library.current(), None);
+    assert!(s.library.queue_ids().is_empty());
+}
+
+#[test]
+fn goes_on_from_any_place_of_the_queue() {
+    let s = setup(|library, ids| library.enqueue_all(ids).unwrap());
+    let [a, b, c] = s.ids[..] else {
+        panic!("not three");
+    };
+    s.player.send(Command::Play(b));
+    assert_eq!(s.playing(), Some(b));
+    assert_eq!(s.library.queue_ids(), [a, b, c]);
+    s.library.enqueue(a, true).unwrap();
+    s.library.enqueue(b, true).unwrap();
+    assert_eq!(s.library.queue_ids(), [b, a, c]);
+    s.library.move_in_queue(a, 0).unwrap();
+    s.tell(Update::Loaded);
+    s.tell(Update::Ended);
+    assert_eq!(s.playing(), Some(c));
+    assert_eq!(s.library.queue_ids(), [a, c]);
+    s.player.send(Command::Next);
+    assert_eq!(s.playing(), Some(c));
+    s.tell(Update::Loaded);
+    s.tell(Update::Ended);
+    assert_eq!(s.playing(), None);
+    assert_eq!(s.library.queue_ids(), [a]);
+
+    s.library.enqueue_all(&[b, c]).unwrap();
+    s.player.send(Command::Play(a));
+    s.player.send(Command::Next);
+    assert_eq!(s.playing(), Some(b));
+    assert_eq!(s.library.queue_ids(), [a, b, c]);
+    s.player.send(Command::Sleep(Some(Sleep::EpisodeEnd)));
+    s.tell(Update::Loaded);
+    s.tell(Update::Ended);
+    let state = s.state();
+    assert_eq!((state.status, s.playing()), (Status::Paused, Some(c)));
+    assert_eq!(s.library.queue_ids(), [a, c]);
+}
+
+#[test]
+fn played_episodes_can_stay_in_the_queue() {
+    let s = setup(|library, ids| {
+        library.enqueue_all(ids).unwrap();
+        library
+            .change_settings(|s| s.unqueue_played = false)
+            .unwrap();
+    });
+    let [a, b, c] = s.ids[..] else {
+        panic!("not three");
+    };
+    let end = || {
+        s.state();
+        s.tell(Update::Loaded);
+        s.tell(Update::Ended);
+    };
+    s.player.send(Command::Play(b));
+    end();
+    assert_eq!(s.playing(), Some(c));
+    assert_eq!(s.library.queue_ids(), [a, b, c]);
+    assert!(s.library.episode(b).unwrap().unwrap().episode.played);
+    s.player.send(Command::Play(a));
+    end();
+    assert_eq!(s.playing(), Some(c));
+    end();
+    assert_eq!(s.playing(), None);
+    s.player.send(Command::Toggle);
+    assert_eq!(s.playing(), None);
+    assert_eq!(s.library.queue_ids(), [a, b, c]);
 }
 
 #[test]
@@ -243,7 +312,8 @@ fn sleeps_at_the_end_of_the_episode() {
     s.tell(Update::Loaded);
     s.tell(Update::Ended);
     let state = s.state();
-    assert_eq!((state.status, state.sleep), (Status::Idle, None));
+    assert_eq!((state.status, state.sleep), (Status::Paused, None));
+    assert_eq!(s.fake.loads.lock().unwrap().len(), 1);
     assert_eq!(s.library.queue_ids(), [s.ids[1]]);
     s.player.send(Command::Toggle);
     assert_eq!(s.playing(), Some(s.ids[1]));

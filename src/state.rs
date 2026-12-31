@@ -24,9 +24,12 @@ pub struct Settings {
     /// An episode left this close to its end counts as played.
     pub played_left_secs: u16,
     pub delete_played: bool,
+    /// Or else they stay in it, marked as played.
+    pub unqueue_played: bool,
     pub notify: bool,
     /// Whether episodes can be favorites.
     pub favorite_episodes: bool,
+    pub swipes: Swipes,
 }
 
 impl Default for Settings {
@@ -39,8 +42,10 @@ impl Default for Settings {
             rewind: true,
             played_left_secs: 30,
             delete_played: false,
+            unqueue_played: true,
             notify: true,
             favorite_episodes: false,
+            swipes: Swipes::default(),
         }
     }
 }
@@ -52,6 +57,56 @@ pub struct State {
     pub queue: Vec<EpisodeId>,
     /// What the player was left at.
     pub current: Option<EpisodeId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SwipeAction {
+    /// Adds to the queue, or removes.
+    Queue,
+    PlayNext,
+    PlayLast,
+    Play,
+    /// Downloads, or deletes the download.
+    Download,
+    Played,
+    Seen,
+    Favorite,
+    Hide,
+    Select,
+    #[serde(other)]
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Swipe {
+    pub left: SwipeAction,
+    pub right: SwipeAction,
+}
+
+/// What swiping an episode does in each list.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Swipes {
+    pub inbox: Swipe,
+    pub podcast: Swipe,
+    pub episodes: Swipe,
+    pub queue: Swipe,
+    pub downloads: Swipe,
+    pub history: Swipe,
+}
+
+impl Default for Swipes {
+    fn default() -> Self {
+        let swipe = |right, left| Swipe { left, right };
+        Self {
+            inbox: swipe(SwipeAction::Queue, SwipeAction::Seen),
+            podcast: swipe(SwipeAction::Queue, SwipeAction::Played),
+            episodes: swipe(SwipeAction::Queue, SwipeAction::Played),
+            queue: swipe(SwipeAction::PlayNext, SwipeAction::Queue),
+            downloads: swipe(SwipeAction::Queue, SwipeAction::Download),
+            history: swipe(SwipeAction::Queue, SwipeAction::Played),
+        }
+    }
 }
 
 /// The state, in memory and in a file.
@@ -124,6 +179,15 @@ mod tests {
 
         fs::write(&path, r#"{"settings":{"speed":120},"other":1}"#).unwrap();
         open().read(|s| assert_eq!((s.settings.speed, s.settings.back_secs), (120, 15)));
+
+        let swipes = r#"{"settings":{"swipes":{"inbox":{"left":"Later","right":"Play"}}}}"#;
+        fs::write(&path, swipes).unwrap();
+        open().read(|s| {
+            let swipes = s.settings.swipes;
+            assert_eq!(swipes.inbox.left, SwipeAction::Nothing);
+            assert_eq!(swipes.inbox.right, SwipeAction::Play);
+            assert_eq!(swipes.queue, Swipes::default().queue);
+        });
 
         fs::write(&path, "{").unwrap();
         open().read(|s| assert_eq!(*s, State::default()));

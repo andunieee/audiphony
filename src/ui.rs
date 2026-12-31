@@ -82,9 +82,6 @@ pub fn colors() -> Colors {
 pub struct Refresh(pub State<u64>);
 
 #[derive(Clone, Copy, PartialEq)]
-pub struct Refreshing(pub State<bool>);
-
-#[derive(Clone, Copy, PartialEq)]
 pub struct Downloading(pub State<Progress>);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -320,33 +317,72 @@ pub fn chips(
     picked: Option<usize>,
     on_pick: impl Into<EventHandler<usize>>,
 ) -> Rect {
+    let on_pick = on_pick.into();
+    let chips = options.iter().enumerate().map(|(i, text)| {
+        let on_pick = on_pick.clone();
+        chip(text.as_ref(), picked == Some(i), move || on_pick.call(i))
+            .key(i)
+            .into_element()
+    });
+    wrapped(chips.collect())
+}
+
+/// Names in a line, one of them underlined.
+pub fn tabs(names: &[&str], picked: usize, on_pick: impl Into<EventHandler<usize>>) -> Rect {
     let colors = colors();
     let on_pick = on_pick.into();
     rect()
         .horizontal()
         .width(Size::fill())
-        .content(Content::wrap_spacing(8.))
-        .spacing(8.)
-        .children(options.iter().enumerate().map(|(i, text)| {
+        .padding((0., 12., 8., 12.))
+        .children(names.iter().enumerate().map(|(i, name)| {
             let on_pick = on_pick.clone();
-            let selected = picked == Some(i);
+            let (text, under) = if i == picked {
+                (colors.text, ACCENT)
+            } else {
+                (colors.dim, Color::TRANSPARENT)
+            };
             rect()
                 .key(i)
-                .padding((8., 14.))
-                // Without it the last one of a line shrinks instead of going to the next.
-                .min_width(Size::px(28. + 7.5 * text.as_ref().chars().count() as f32))
-                .center()
-                .corner_radius(16.)
-                .background(if selected { ACCENT } else { colors.raised })
+                .padding((6., 8.))
+                .border(
+                    Border::new()
+                        .fill(under)
+                        .width((0., 0., 2., 0.))
+                        .alignment(BorderAlignment::Inner),
+                )
                 .cursor(CursorIcon::Pointer)
                 .on_press(move |_| on_pick.call(i))
-                .child(line(
-                    text.as_ref(),
-                    13.,
-                    if selected { Color::WHITE } else { colors.text },
-                ))
+                .child(line(*name, 14., text))
                 .into_element()
         }))
+}
+
+pub fn wrapped(chips: Vec<Element>) -> Rect {
+    rect()
+        .horizontal()
+        .width(Size::fill())
+        .content(Content::wrap_spacing(8.))
+        .spacing(8.)
+        .children(chips)
+}
+
+pub fn chip(text: &str, selected: bool, mut on_press: impl FnMut() + 'static) -> Rect {
+    let colors = colors();
+    rect()
+        .padding((8., 14.))
+        // Without it the last one of a line shrinks instead of going to the next.
+        .min_width(Size::px(28. + 7.5 * text.chars().count() as f32))
+        .center()
+        .corner_radius(16.)
+        .background(if selected { ACCENT } else { colors.raised })
+        .cursor(CursorIcon::Pointer)
+        .on_press(move |_| on_press())
+        .child(line(
+            text,
+            13.,
+            if selected { Color::WHITE } else { colors.text },
+        ))
 }
 
 /// A titled card with [chips].

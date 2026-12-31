@@ -1,6 +1,5 @@
 use freya::{icons::lucide, prelude::*};
 
-use super::lists::{RefreshButton, settings_button};
 use crate::{
     app::{Route, open},
     library::PodcastView,
@@ -13,7 +12,6 @@ pub struct PodcastsScreen;
 impl Component for PodcastsScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        let wide = use_wide();
         let mut podcasts = loaded(engine.library().podcasts());
         let all = podcasts.len();
         podcasts.retain(|view| !view.podcast.archived);
@@ -23,12 +21,7 @@ impl Component for PodcastsScreen {
             searched.forget_search();
             open(Route::Add);
         };
-        let mut buttons = vec![
-            icon_button(lucide::search(), colors().text, || open(Route::Episodes)).into_element(),
-            icon_button(lucide::plus(), colors().text, add.clone()).into_element(),
-            RefreshButton.into_element(),
-        ];
-        buttons.extend(settings_button(wide));
+        let buttons = vec![icon_button(lucide::plus(), colors().text, add.clone()).into_element()];
         let content = if podcasts.is_empty() {
             rect()
                 .expanded()

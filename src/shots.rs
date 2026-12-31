@@ -11,6 +11,7 @@ use crate::{
     feed::{Feed, FeedChapters, FeedEpisode},
     library::{Library, now},
     screens::NARROW_HEIGHT,
+    state::{Swipe, SwipeAction},
     store::*,
     ui::theme,
 };
@@ -144,12 +145,12 @@ fn shots() {
         ("preview", Route::Podcast { id: preview.0 }),
         ("preview-episode", Route::Episode { id: glimpse.0 }),
         ("queue", Route::Queue),
-        ("downloads", Route::Downloads),
-        ("history", Route::History),
+        ("log", Route::Log),
         ("player", Route::Player),
         ("add", Route::Add),
         ("archived", Route::Archived),
         ("settings", Route::Settings),
+        ("swipes", Route::Swipes),
     ] {
         for (i, (size, width, height)) in SIZES.into_iter().enumerate() {
             let (engine, route) = (engine.clone(), route.clone());
@@ -399,6 +400,125 @@ fn picks_episodes_by_holding_one() {
     assert!(!episodes[0].episode.played);
     assert!(episodes[1..].iter().all(|view| view.episode.played));
     assert!(at(&runner, "All below").is_none());
+
+    let title = "Episode 31: how an example with a rather long title gets shown";
+    assert!(at(&runner, title).is_some());
+    runner.press_touch_at(row(1));
+    wait(&mut runner, 700);
+    runner.release_touch_at(row(1));
+    wait(&mut runner, 50);
+    let hide = (286., below.1);
+    runner.press_touch_at(hide);
+    runner.release_touch_at(hide);
+    wait(&mut runner, 50);
+    assert!(engine.library().episodes_of(id).unwrap()[1].hidden);
+    assert!(at(&runner, title).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn swiping_an_episode_acts_on_it() {
+    let dir = std::env::temp_dir().join(format!("audiphony-swipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(move || {
+            RouterConfig::default().with_initial_path(Route::Podcast { id: id.0 })
+        })
+        .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(360., 760.), |_| {}, 1.);
+    runner.sync_and_update();
+    runner.sync_and_update();
+    let swipe = |runner: &mut freya_testing::TestingRunner, path: &[(f64, f64)], name: &str| {
+        runner.press_touch_at(path[0]);
+        for at in &path[1..] {
+            runner.move_touch_to(*at);
+            runner.sync_and_update();
+        }
+        if let Some(dir) = std::env::var_os("SWIPE_SHOTS") {
+            runner.render_to_file(PathBuf::from(dir).join(name));
+        }
+        runner.release_touch_at(path[path.len() - 1]);
+        runner.sync_and_update();
+        runner.sync_and_update();
+    };
+    let view = |i: usize| engine.library().episodes_of(id).unwrap().swap_remove(i);
+    let is_open = |runner: &freya_testing::TestingRunner| {
+        let button = runner.find(|_, element| {
+            Label::try_downcast(element).filter(|label| label.text == "Mark as played")
+        });
+        button.is_some()
+    };
+    let top = |runner: &freya_testing::TestingRunner| {
+        let title = "Episode 31: how an example with a rather long title gets shown";
+        let found = runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == title).then(|| node.layout().area.min_y())
+        });
+        found.unwrap()
+    };
+    let before = top(&runner);
+
+    let right = [
+        (120., 200.),
+        (135., 204.),
+        (160., 212.),
+        (190., 220.),
+        (230., 226.),
+    ];
+    swipe(&mut runner, &right, "right.png");
+    assert!(view(0).queued && !is_open(&runner));
+    assert_eq!(top(&runner), before);
+    swipe(&mut runner, &right[..3], "short.png");
+    assert!(view(0).queued && !is_open(&runner));
+    swipe(
+        &mut runner,
+        &[(300., 280.), (280., 280.), (200., 285.)],
+        "left.png",
+    );
+    assert!(view(1).episode.played && !is_open(&runner));
+
+    swipe(
+        &mut runner,
+        &[(200., 400.), (202., 385.), (290., 350.)],
+        "scroll.png",
+    );
+    assert!(top(&runner) < before && !is_open(&runner));
+    assert!((0..6).all(|i| view(i).queued == [true, false, false, false, false, true][i]));
+
+    let change = |swipe| engine.change(|l| l.change_settings(|s| s.swipes.podcast = swipe));
+    change(Swipe {
+        left: SwipeAction::Nothing,
+        right: SwipeAction::Select,
+    });
+    runner.sync_and_update();
+    runner.sync_and_update();
+    let played = |engine: &Engine| {
+        let all = engine.library().episodes_of(id).unwrap();
+        all.iter().filter(|view| view.episode.played).count()
+    };
+    let count = played(&engine);
+    let left = [(300., 300.), (280., 300.), (200., 300.)];
+    let selects = |runner: &mut freya_testing::TestingRunner| {
+        swipe(
+            runner,
+            &[(100., 300.), (130., 300.), (220., 300.)],
+            "select.png",
+        );
+        let bar = runner.find(|_, element| {
+            Label::try_downcast(element).filter(|label| label.text == "All below")
+        });
+        bar.is_some()
+    };
+    assert!(selects(&mut runner));
+    swipe(&mut runner, &left, "nothing.png");
+    assert_eq!(played(&engine), count);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -504,6 +624,18 @@ fn cars_browse_the_library() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn wait_for(
+    runner: &mut freya_testing::TestingRunner,
+    is_done: impl Fn(&freya_testing::TestingRunner) -> bool,
+) {
+    let start = std::time::Instant::now();
+    while !is_done(runner) {
+        assert!(start.elapsed() < Duration::from_secs(10), "it never came");
+        runner.poll(Duration::from_millis(10), Duration::from_millis(50));
+        runner.sync_and_update();
+    }
+}
+
 #[test]
 fn a_preview_becomes_the_podcast() {
     let dir = std::env::temp_dir().join(format!("audiphony-preview-{}", std::process::id()));
@@ -533,10 +665,151 @@ fn a_preview_becomes_the_podcast() {
     runner.press_touch_at(at);
     runner.release_touch_at(at);
     runner.sync_and_update();
-    runner.poll(Duration::from_millis(10), Duration::from_millis(600));
-    runner.sync_and_update();
-    assert!(button(&runner).is_none());
+    wait_for(&mut runner, |runner| button(runner).is_none());
     let podcasts = engine.library().podcasts().unwrap();
     assert!(podcasts.len() == 1 && !podcasts[0].podcast.archived);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pulling_down_checks_for_new_episodes() {
+    let dir = std::env::temp_dir().join(format!("audiphony-pull-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let add = |name: &str| {
+        let source = Source::Rss {
+            url: format!("http://127.0.0.1:1/{name}"),
+        };
+        let library = engine.library();
+        library.add_podcast(source, &feed(name, 30), synced())
+    };
+    let (one, other) = (add("one").unwrap(), add("other").unwrap());
+    let is_checked = |id| {
+        let podcast = engine.library().podcast(id).unwrap().unwrap();
+        podcast.error.is_some()
+    };
+    let start = |route: Route| {
+        let ui = engine.clone();
+        let app = move || {
+            use_init_theme(|| theme(true));
+            use_app(ui.clone());
+            let route = route.clone();
+            Router::<Route>::new(move || RouterConfig::default().with_initial_path(route.clone()))
+                .into_element()
+        };
+        let size = Size2D::new(360., 760.);
+        let (mut runner, _) = freya_testing::TestingRunner::new(app, size, |_| {}, 1.);
+        runner.sync_and_update();
+        runner.sync_and_update();
+        runner
+    };
+    let drag = |runner: &mut freya_testing::TestingRunner, from: f64, to: f64, name: &str| {
+        runner.press_touch_at((150., from));
+        for i in 1..=10 {
+            runner.move_touch_to((150., from + (to - from) * f64::from(i) / 10.));
+            runner.sync_and_update();
+        }
+        if let Some(dir) = std::env::var_os("PULL_SHOTS") {
+            runner.render_to_file(PathBuf::from(dir).join(name));
+        }
+        runner.release_touch_at((150., to));
+        runner.sync_and_update();
+        runner.poll(Duration::from_millis(10), Duration::from_millis(600));
+        runner.sync_and_update();
+    };
+    let has = |runner: &freya_testing::TestingRunner, text: &str| {
+        let found = runner
+            .find(|_, element| Label::try_downcast(element).filter(|label| label.text == text));
+        found.is_some()
+    };
+
+    let mut runner = start(Route::Podcast { id: one.0 });
+    drag(&mut runner, 300., 360., "short.png");
+    assert!(!is_checked(one));
+    drag(&mut runner, 500., 300., "up.png");
+    drag(&mut runner, 300., 480., "scrolled.png");
+    assert!(!is_checked(one));
+    drag(&mut runner, 300., 700., "top.png");
+    assert!(!is_checked(one));
+    drag(&mut runner, 300., 500., "podcast.png");
+    wait_for(&mut runner, |_| is_checked(one));
+    assert!(!is_checked(other));
+    assert!(!has(&runner, "Mark as played"));
+    assert!(!has(&runner, "All below"));
+
+    let mut runner = start(Route::Inbox);
+    drag(&mut runner, 300., 500., "inbox.png");
+    wait_for(&mut runner, |_| is_checked(other));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn episodes_are_in_tabs() {
+    let dir = std::env::temp_dir().join(format!("audiphony-tabs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let library = engine.library();
+    library
+        .change_settings(|s| s.favorite_episodes = true)
+        .unwrap();
+    let played = library.episodes_of(id).unwrap().swap_remove(9).episode;
+    let title = "The hidden one";
+    library
+        .change_episode(played.id, |e| e.title = title.into())
+        .unwrap();
+    library.finish(played.id).unwrap();
+    library.set_hidden(&[played.id], true).unwrap();
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Episodes))
+            .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(360., 760.), |_| {}, 1.);
+    runner.sync_and_update();
+    runner.sync_and_update();
+    let at = |runner: &freya_testing::TestingRunner, text: &str| {
+        let found = runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then(|| node.layout().area.center())
+        });
+        found.map(|at| (f64::from(at.x), f64::from(at.y)))
+    };
+    let tap = |runner: &mut freya_testing::TestingRunner, at: (f64, f64), name: &str| {
+        runner.press_touch_at(at);
+        runner.release_touch_at(at);
+        runner.sync_and_update();
+        runner.poll(Duration::from_millis(10), Duration::from_millis(60));
+        runner.sync_and_update();
+        if let Some(dir) = std::env::var_os("TABS_SHOTS") {
+            runner.render_to_file(PathBuf::from(dir).join(name));
+        }
+    };
+    for (tab, shows) in [
+        ("Downloads", false),
+        ("History", true),
+        ("Started", false),
+        ("★", false),
+        ("Played", false),
+    ] {
+        let place = at(&runner, tab).unwrap();
+        assert!(place.0 < 350., "{tab} is at {}", place.0);
+        tap(&mut runner, place, &format!("{tab}.png"));
+        assert_eq!(at(&runner, title).is_some(), shows, "{tab}");
+    }
+    tap(&mut runner, (330., 124.), "filters.png");
+    assert!(at(&runner, "Unplayed").is_none() && at(&runner, "Played or not").is_none());
+    let chip = at(&runner, "Not hidden").unwrap();
+    tap(&mut runner, chip, "hidden.png");
+    assert!(at(&runner, title).is_some());
+
+    let place = at(&runner, "Podcasts").unwrap();
+    tap(&mut runner, place, "podcasts.png");
+    let place = at(&runner, "Episodes").unwrap();
+    tap(&mut runner, place, "again.png");
+    assert!(at(&runner, "Hidden").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

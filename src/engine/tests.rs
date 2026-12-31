@@ -137,7 +137,7 @@ fn subscribes_refreshes_and_downloads() {
     });
 
     server.serve_feed(&["one", "two"]);
-    engine.refresh();
+    drop(engine.refresh(None));
     wait("the new episode", || {
         engine.library().inbox().unwrap().len() == 1
     });

@@ -2,12 +2,14 @@ use std::{collections::HashSet, time::Duration};
 
 use freya::{icons::lucide, prelude::*};
 
+use super::pull::Scrolled;
+use super::swipe::{ENOUGH, Swiping, perform, shown, swipe_of};
 use crate::{
     app::{Route, open},
     downloads::DownloadState,
     engine::Engine,
     fmt,
-    library::{EpisodeView, Move},
+    library::EpisodeView,
     player::{Command, Status},
     previews::is_preview,
     store::{EpisodeId, PodcastId},
@@ -95,7 +97,7 @@ struct Drag {
     to_top: f64,
 }
 
-fn finger(e: &Event<PointerEventData>) -> Option<u64> {
+pub fn finger(e: &Event<PointerEventData>) -> Option<u64> {
     match e.data() {
         PointerEventData::Touch(touch) => Some(touch.finger_id),
         _ => None,
@@ -120,8 +122,10 @@ impl Component for EpisodeList {
         let engine = use_engine();
         let mut refresh = use_consume::<Refresh>().0;
         let mut scroll = use_scroll_controller(ScrollConfig::default);
+        let scrolled = use_try_consume::<Scrolled>();
         let mut area = use_state(|| (0., 0.));
         let mut drag = use_state(|| None::<Drag>);
+        let mut swiping = use_state(|| None::<Swiping>);
         let dragged = (*drag.read()).map(|drag| drag.episode);
         use_side_effect_with_deps(&dragged, move |dragged| {
             let dragged = *dragged;
@@ -180,12 +184,27 @@ impl Component for EpisodeList {
             .on_sized(move |e: Event<SizedEventData>| {
                 area.set_if_modified((f64::from(e.area.min_y()), f64::from(e.area.max_y())));
             })
+            .on_pointer_down(move |_| {
+                if let Some(Scrolled(mut scrolled)) = scrolled {
+                    scrolled.set_if_modified(scroll.position().peek().y);
+                }
+            })
             .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
                 let held = *drag.peek();
                 if let Some(held) = held.filter(|held| held.finger == finger(&e)) {
                     e.prevent_default();
                     let y = e.global_location().y;
                     drag.set(Some(Drag { y, ..held }));
+                    return;
+                }
+                let swipe = *swiping.peek();
+                if let Some(swipe) = swipe.filter(|swipe| swipe.finger == finger(&e)) {
+                    let at = e.global_location();
+                    let next = swipe.at(at.x, at.y).filter(|_| picking.peek().is_empty());
+                    if next.is_some_and(|next| next.by.is_some()) {
+                        e.prevent_default();
+                    }
+                    swiping.set_if_modified(next);
                 }
             })
             .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
@@ -193,7 +212,7 @@ impl Component for EpisodeList {
                 if let Some(held) = held.filter(|held| held.finger == finger(&e)) {
                     e.prevent_default();
                     if let Some((to, _)) = lifted {
-                        engine.change(|library| library.move_in_queue(held.episode, Move::To(to)));
+                        engine.change(|library| library.move_in_queue(held.episode, to));
                         *refresh.write() += 1;
                     }
                     drag.set(None);
@@ -254,6 +273,7 @@ impl Component for EpisodeList {
                                     view,
                                     kind,
                                     picked: is_picking.then(|| picked.contains(&id)),
+                                    swiping,
                                 },
                             ))
                     },
@@ -299,6 +319,7 @@ impl Component for PickedBar {
         let views = || (self.episodes.iter()).filter(|view| ids.contains(&view.episode.id));
         let queued = views().all(|view| view.queued);
         let played = views().all(|view| view.episode.played);
+        let hidden = views().all(|view| view.hidden);
         let missing: Vec<_> = views()
             .filter(|view| !view.is_local())
             .filter(|view| {
@@ -371,6 +392,17 @@ impl Component for PickedBar {
                         ))
                     })
                     .child(button(
+                        if hidden {
+                            lucide::eye()
+                        } else {
+                            lucide::eye_off()
+                        },
+                        Box::new(move |engine, ids| {
+                            engine.change(|library| library.set_hidden(ids, !hidden))
+                        }),
+                        &self.picked,
+                    ))
+                    .child(button(
                         if played {
                             lucide::undo_2()
                         } else {
@@ -384,7 +416,7 @@ impl Component for PickedBar {
 }
 
 /// Downloads episodes, asking first if there is no Wi-Fi.
-fn ask_to_download(engine: &Engine, mut asking: State<Vec<EpisodeId>>, ids: &[EpisodeId]) {
+pub fn ask_to_download(engine: &Engine, mut asking: State<Vec<EpisodeId>>, ids: &[EpisodeId]) {
     if engine.on_wifi() {
         for id in ids {
             engine.act(*id, |engine, id| engine.download(id));
@@ -400,6 +432,7 @@ struct EpisodeRow {
     kind: ListKind,
     /// None while no episode is.
     picked: Option<bool>,
+    swiping: State<Option<Swiping>>,
 }
 
 impl Component for EpisodeRow {
@@ -410,9 +443,13 @@ impl Component for EpisodeRow {
         let id = self.view.episode.id;
         let unseen = !self.view.episode.seen && self.kind != ListKind::Inbox;
         let stars = engine.library().settings().favorite_episodes;
+        let current = use_consume::<Current>().0;
+        let is_current = use_memo(move || current.read().0 == Some(id));
         let title = label()
             .font_size(14.)
-            .color(if self.view.episode.played {
+            .color(if self.kind == ListKind::Queue && *is_current.read() {
+                ACCENT
+            } else if self.view.episode.played {
                 colors.dim
             } else {
                 colors.text
@@ -459,8 +496,68 @@ impl Component for EpisodeRow {
         let mut holding = use_state(|| None::<(f64, f64)>);
         let mut held = use_state(|| false);
         let mut holds = use_state(|| 0u32);
+        let mut swiping = self.swiping;
+        let by = use_memo(move || {
+            let swipe = swiping.read().filter(|swipe| swipe.episode == id);
+            swipe.and_then(|swipe| swipe.by)
+        });
+        use_drop(move || {
+            if swiping.peek().is_some_and(|swipe| swipe.episode == id) {
+                swiping.set(None);
+            }
+        });
+        let by = *by.read();
+        let mut swipes = engine.library().settings().swipes;
+        let swipe = *swipe_of(&mut swipes, self.kind);
+        let left = shown(swipe.left, &self.view, stars, can_pick);
+        let right = shown(swipe.right, &self.view, stars, can_pick);
+        let (can_left, can_right) = (left.is_some(), right.is_some());
+        let under = by.filter(|by| *by != 0.).and_then(|by| {
+            let (glyph, text) = if by > 0. { right } else { left }?;
+            let is_enough = by.abs() >= ENOUGH;
+            let (background, color) = if is_enough {
+                (ACCENT, Color::WHITE)
+            } else {
+                (colors.raised, colors.text)
+            };
+            Some(
+                rect()
+                    .key("under")
+                    .position(Position::new_absolute().top(0.).left(0.))
+                    .expanded()
+                    .main_align(Alignment::center())
+                    .cross_align(if by > 0. {
+                        Alignment::start()
+                    } else {
+                        Alignment::end()
+                    })
+                    .padding((0., 12.))
+                    .background(background)
+                    .child(
+                        rect()
+                            .width(Size::px(74.))
+                            .center()
+                            .spacing(4.)
+                            .child(icon(glyph, 22., color))
+                            .child(line(text, 11., color)),
+                    ),
+            )
+        });
+        let (swiper, swiped) = (engine.clone(), self.view.clone());
+        let asking = use_consume::<Asking>().0;
         let on_down = move |e: Event<PointerEventData>| {
             held.set_if_modified(false);
+            if e.data().is_primary() && picked.is_none() && swiping.peek().is_none() {
+                let at = e.global_location();
+                swiping.set(Some(Swiping {
+                    episode: id,
+                    finger: finger(&e),
+                    from: (at.x, at.y),
+                    by: None,
+                    can_left,
+                    can_right,
+                }));
+            }
             if !can_pick {
                 return;
             }
@@ -478,7 +575,8 @@ impl Component for EpisodeRow {
             let this = *holds.peek();
             spawn(async move {
                 async_io::Timer::after(HOLD).await;
-                if holding.peek().is_some() && *holds.peek() == this {
+                let is_swiped = swiping.peek().is_some_and(|swipe| swipe.by.is_some());
+                if holding.peek().is_some() && *holds.peek() == this && !is_swiped {
                     holding.set(None);
                     held.set(true);
                     picking.set(vec![id]);
@@ -518,7 +616,7 @@ impl Component for EpisodeRow {
             .child(cover(&engine, self.view.cover.as_deref(), COVER))
             .child(texts)
             .maybe_child(wide.then(actions));
-        rect()
+        let row = rect()
             .expanded()
             .main_align(Alignment::center())
             .padding((
@@ -532,6 +630,7 @@ impl Component for EpisodeRow {
                 },
             ))
             .cursor(CursorIcon::Pointer)
+            .maybe(by.is_some(), |el| el.background(colors.background))
             .maybe(picked == Some(true), |el| el.background(ACCENT.with_a(24)))
             .on_pointer_down(on_down)
             .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
@@ -541,10 +640,29 @@ impl Component for EpisodeRow {
                     holding.set(None);
                 }
             })
-            .on_capture_global_pointer_up(move |_: Event<PointerEventData>| {
-                holding.set_if_modified(None)
+            .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
+                holding.set_if_modified(None);
+                let ended = *swiping.peek();
+                let ours = ended.filter(|s| s.episode == id && s.finger == finger(&e));
+                let Some(ended) = ours else {
+                    return;
+                };
+                swiping.set(None);
+                let Some(by) = ended.by else {
+                    return;
+                };
+                e.prevent_default();
+                if by.abs() >= ENOUGH {
+                    let action = if by > 0. { swipe.right } else { swipe.left };
+                    perform(action, &swiped, &swiper, asking, picking);
+                }
             })
-            .on_touch_cancel(move |_| holding.set_if_modified(None))
+            .on_touch_cancel(move |_| {
+                holding.set_if_modified(None);
+                if swiping.peek().is_some_and(|swipe| swipe.episode == id) {
+                    swiping.set(None);
+                }
+            })
             .on_press(move |_| {
                 if *held.peek() {
                     held.set(false);
@@ -554,7 +672,18 @@ impl Component for EpisodeRow {
                     open(Route::Episode { id: id.0 });
                 }
             })
-            .child(row)
+            .child(row);
+        rect()
+            .expanded()
+            .overflow(Overflow::Clip)
+            .maybe_child(under)
+            .child(
+                rect()
+                    .key("over")
+                    .expanded()
+                    .offset_x(by.unwrap_or(0.) as f32)
+                    .child(row),
+            )
     }
 }
 
@@ -566,6 +695,9 @@ pub fn summary(view: &EpisodeView, with_podcast: bool, stars: bool) -> String {
     }
     if with_podcast {
         parts.push(view.podcast.clone());
+    }
+    if view.hidden {
+        parts.push("Hidden".into());
     }
     if (view.download.as_ref()).is_some_and(|d| d.state == DownloadState::Waiting) {
         parts.push("Queued for Wi-Fi".into());
@@ -606,17 +738,9 @@ impl Component for Buttons {
         };
         let mut buttons = vec![];
         match self.kind {
-            ListKind::Queue => {
-                buttons.push(act(lucide::arrow_up_to_line(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, Move::Top))
-                }));
-                buttons.push(act(lucide::arrow_down_to_line(), |engine, id| {
-                    engine.change(|library| library.move_in_queue(id, Move::Bottom))
-                }));
-                buttons.push(act(lucide::x(), |engine, id| {
-                    engine.change(|library| library.unqueue(id))
-                }));
-            }
+            ListKind::Queue => buttons.push(act(lucide::x(), |engine, id| {
+                engine.change(|library| library.unqueue(id))
+            })),
             ListKind::Inbox => buttons.push(act(lucide::check(), |engine, id| {
                 engine.change(|library| library.see(id))
             })),

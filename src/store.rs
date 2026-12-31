@@ -177,6 +177,16 @@ pub mod schema {
         pub text: String,
     }
 
+    /// An episode the user hid from its podcast.
+    #[entity(accessor = hidden)]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Hidden {
+        #[id(auto)]
+        pub id: HiddenId,
+        #[references(Episode, on_delete = cascade)]
+        pub episode: EpisodeId,
+    }
+
     #[embed]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum LogKind {

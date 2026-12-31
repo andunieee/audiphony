@@ -8,6 +8,7 @@ use crate::{
     engine::Engine,
     fmt,
     library::EpisodeView,
+    previews::is_preview,
     store::{EpisodeId, NotesFormat},
     system,
     ui::*,
@@ -178,6 +179,8 @@ fn links(engine: &Engine, view: &EpisodeView) -> Rect {
     let shared = (page.clone())
         .or_else(|| view.episode.audio.first().map(|a| a.url.clone()))
         .filter(|_| !view.is_local());
+    let (id, hidden) = (view.episode.id, view.hidden);
+    let hider = engine.clone();
     let (engine, title) = (engine.clone(), view.episode.title.clone());
     rect()
         .horizontal()
@@ -190,6 +193,12 @@ fn links(engine: &Engine, view: &EpisodeView) -> Rect {
         .map(shared, |el, url| {
             el.child(text_button("Share", false, move || {
                 system::share(&engine, &title, &url)
+            }))
+        })
+        .maybe(!is_preview(view.episode.podcast.0), |el| {
+            let text = if hidden { "Unhide" } else { "Hide" };
+            el.child(text_button(text, false, move || {
+                hider.change(|library| library.set_hidden(&[id], !hidden))
             }))
         })
 }

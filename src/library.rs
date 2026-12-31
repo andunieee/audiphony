@@ -35,6 +35,7 @@ pub struct EpisodeView {
     pub cover: Option<String>,
     pub duration_ms: Option<u64>,
     pub queued: bool,
+    pub hidden: bool,
     pub download: Option<Download>,
 }
 
@@ -424,6 +425,8 @@ impl Library {
     }
 
     fn view(&self, episodes: Vec<Episode>) -> Result<Vec<EpisodeView>> {
+        let hidden = self.db.hidden().all()?.into_iter();
+        let hidden: HashSet<_> = hidden.map(|row| row.episode).collect();
         let queued: HashSet<_> = self.state.read(|s| s.queue.iter().copied().collect());
         let mut podcasts = HashMap::new();
         for episode in &episodes {
@@ -438,6 +441,7 @@ impl Library {
                 cover: podcast.image.clone(),
                 duration_ms: episode.real_duration_ms.or(episode.duration_ms),
                 queued: queued.contains(&episode.id),
+                hidden: hidden.contains(&episode.id),
                 download: self.downloads.get(episode.id),
                 episode,
             })
@@ -556,11 +560,38 @@ impl Library {
         })
     }
 
+    /// Counts an episode as played to its end.
     pub fn finish(&self, id: EpisodeId) -> Result<()> {
         self.change_episode(id, |episode| {
             episode.played = true;
             episode.position_ms = 0;
             episode.listened_at = now();
+        })?;
+        if self.settings().unqueue_played {
+            self.unqueue(id)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_hidden(&self, ids: &[EpisodeId], hidden: bool) -> Result<()> {
+        self.db.write(|tx| {
+            for id in ids {
+                let there = tx.hidden().by_episode(*id)?;
+                if hidden {
+                    see(tx, *id)?;
+                    if there.is_empty() && tx.episodes().get(*id)?.is_some() {
+                        tx.hidden().create(|row| Hidden {
+                            id: row,
+                            episode: *id,
+                        })?;
+                    }
+                } else {
+                    for row in there {
+                        tx.hidden().delete(row.id)?;
+                    }
+                }
+            }
+            Ok(())
         })
     }
 
@@ -616,12 +647,30 @@ impl Library {
         self.state.read(|s| s.queue.clone())
     }
 
-    /// Puts an episode last in the queue, or first.
-    pub fn enqueue(&self, id: EpisodeId, first: bool) -> Result<()> {
+    /// What plays after the current episode, which stays in the queue until it ends.
+    pub fn next_in_queue(&self) -> Result<Option<EpisodeId>> {
+        let after = self.state.read(|s| s.queue[next_place(s)..].to_vec());
+        if self.settings().unqueue_played {
+            return Ok(after.first().copied());
+        }
+        for id in after {
+            if self.db.episodes().get(id)?.is_some_and(|e| !e.played) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Puts an episode last in the queue, or right after the current one.
+    pub fn enqueue(&self, id: EpisodeId, next: bool) -> Result<()> {
         self.see(id)?;
         self.state.change(|s| {
+            if next && s.current == Some(id) && s.queue.contains(&id) {
+                return;
+            }
             s.queue.retain(|queued| *queued != id);
-            s.queue.insert(if first { 0 } else { s.queue.len() }, id);
+            let place = if next { next_place(s) } else { s.queue.len() };
+            s.queue.insert(place, id);
         })
     }
 
@@ -650,7 +699,11 @@ impl Library {
     /// How long the queue takes at the speeds of its podcasts.
     pub fn queue_left_ms(&self) -> Result<u64> {
         let mut left = 0;
+        let skips_played = !self.settings().unqueue_played;
         for view in self.queue()? {
+            if skips_played && view.episode.played {
+                continue;
+            }
             let ms = view.duration_ms.unwrap_or(0);
             let speed = self.speed_of(view.episode.podcast)?.max(1);
             left += ms.saturating_sub(view.episode.position_ms) * 100 / u64::from(speed);
@@ -663,17 +716,13 @@ impl Library {
             .change(|s| s.queue.retain(|queued| *queued != id))
     }
 
-    pub fn move_in_queue(&self, id: EpisodeId, to: Move) -> Result<()> {
+    pub fn move_in_queue(&self, id: EpisodeId, to: usize) -> Result<()> {
         self.state.change(|s| {
             let Some(at) = s.queue.iter().position(|queued| *queued == id) else {
                 return;
             };
             let last = s.queue.len() - 1;
-            let to = match to {
-                Move::Top => 0,
-                Move::Bottom => last,
-                Move::To(index) => index.min(last),
-            };
+            let to = to.min(last);
             s.queue.remove(at);
             s.queue.insert(to, id);
         })
@@ -752,45 +801,67 @@ impl Library {
     }
 }
 
+/// Lets through only the episodes that are so, or only those that are not. None is for both.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Move {
-    Top,
-    Bottom,
-    To(usize),
+pub struct Filters {
+    pub played: Option<bool>,
+    pub started: Option<bool>,
+    pub downloaded: Option<bool>,
+    pub favorite: Option<bool>,
+    pub hidden: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Filter {
-    #[default]
-    All,
-    Unplayed,
-    Started,
-    Downloaded,
-    Favorites,
+impl Default for Filters {
+    fn default() -> Self {
+        Self::USUAL
+    }
 }
 
-/// The episodes that `query` and `filter` let through, in order.
+impl Filters {
+    pub const NONE: Self = Self {
+        played: None,
+        started: None,
+        downloaded: None,
+        favorite: None,
+        hidden: None,
+    };
+    pub const USUAL: Self = Self {
+        hidden: Some(false),
+        ..Self::NONE
+    };
+
+    fn lets(&self, view: &EpisodeView) -> bool {
+        let episode = &view.episode;
+        let is_done = |d: &Download| d.state == DownloadState::Done;
+        [
+            (self.played, episode.played),
+            (self.started, !episode.played && episode.position_ms > 0),
+            (self.downloaded, view.download.as_ref().is_some_and(is_done)),
+            (self.favorite, episode.favorite),
+            (self.hidden, view.hidden),
+        ]
+        .into_iter()
+        .all(|(wanted, is)| wanted.is_none_or(|wanted| wanted == is))
+    }
+}
+
+/// The episodes that `query` and `filters` let through, sorted unless they are to stay as they are.
 pub fn arrange(
     mut episodes: Vec<EpisodeView>,
     query: &str,
-    filter: Filter,
-    sort: Sort,
+    filters: Filters,
+    sort: impl Into<Option<Sort>>,
 ) -> Vec<EpisodeView> {
     let query = query.trim().to_lowercase();
     episodes.retain(|view| {
-        let kept = match filter {
-            Filter::All => true,
-            Filter::Unplayed => !view.episode.played,
-            Filter::Started => !view.episode.played && view.episode.position_ms > 0,
-            Filter::Downloaded => {
-                (view.download.as_ref()).is_some_and(|d| d.state == DownloadState::Done)
-            }
-            Filter::Favorites => view.episode.favorite,
-        };
-        kept && (query.is_empty()
-            || view.episode.title.to_lowercase().contains(&query)
-            || view.podcast.to_lowercase().contains(&query))
+        filters.lets(view)
+            && (query.is_empty()
+                || view.episode.title.to_lowercase().contains(&query)
+                || view.podcast.to_lowercase().contains(&query))
     });
+    let Some(sort) = sort.into() else {
+        return episodes;
+    };
     match sort {
         Sort::Newest => {
             episodes.sort_by_key(|v| (std::cmp::Reverse(v.episode.published), v.episode.id.0))
@@ -807,6 +878,11 @@ pub fn arrange(
 fn newest_first(mut episodes: Vec<Episode>) -> Vec<Episode> {
     episodes.sort_by_key(|e| (std::cmp::Reverse(e.published), e.id.0));
     episodes
+}
+
+fn next_place(state: &crate::state::State) -> usize {
+    let current = (state.queue.iter()).position(|id| Some(*id) == state.current);
+    current.map_or(0, |at| at + 1)
 }
 
 fn see(tx: &WriteTx, id: EpisodeId) -> Result<()> {
@@ -1154,10 +1230,10 @@ pub(crate) mod tests {
         library.enqueue(ids[1], false).unwrap();
         library.enqueue(ids[2], true).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["c", "a", "b"]);
-        library.move_in_queue(ids[2], Move::To(0)).unwrap();
-        library.move_in_queue(ids[2], Move::To(1)).unwrap();
+        library.move_in_queue(ids[2], 0).unwrap();
+        library.move_in_queue(ids[2], 1).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["a", "c", "b"]);
-        library.move_in_queue(ids[1], Move::To(1)).unwrap();
+        library.move_in_queue(ids[1], 1).unwrap();
         library.unqueue(ids[0]).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["b", "c"]);
     }
@@ -1313,9 +1389,9 @@ pub(crate) mod tests {
         for id in &ids {
             library.enqueue(*id, false).unwrap();
         }
-        library.move_in_queue(ids[2], Move::Top).unwrap();
-        library.move_in_queue(ids[0], Move::Bottom).unwrap();
-        library.move_in_queue(ids[0], Move::To(9)).unwrap();
+        library.move_in_queue(ids[2], 0).unwrap();
+        library.move_in_queue(ids[0], usize::MAX).unwrap();
+        library.move_in_queue(ids[0], 9).unwrap();
         assert_eq!(guids(library.queue().unwrap()), ["c", "b", "a"]);
     }
 
@@ -1328,6 +1404,19 @@ pub(crate) mod tests {
             .unwrap();
         library.finish(ids[0]).unwrap();
         library.save_progress(ids[2], 5, Some(9_000)).unwrap();
+        let all = Filters::default();
+        let unplayed = Filters {
+            played: Some(false),
+            ..all
+        };
+        let started = Filters {
+            started: Some(true),
+            ..all
+        };
+        let favorites = Filters {
+            favorite: Some(true),
+            ..all
+        };
         let find = |query, filter, sort| {
             guids(arrange(
                 library.all_episodes().unwrap(),
@@ -1336,17 +1425,25 @@ pub(crate) mod tests {
                 sort,
             ))
         };
-        assert_eq!(find("", Filter::All, Sort::Newest), ["c", "b", "a"]);
-        assert_eq!(find("", Filter::Unplayed, Sort::Oldest), ["b", "c"]);
-        assert_eq!(find("", Filter::Started, Sort::Newest), ["c"]);
-        assert_eq!(find("", Filter::Favorites, Sort::Newest), ["b"]);
-        assert_eq!(find("", Filter::All, Sort::Shortest)[0], "c");
-        assert_eq!(find(" EPISODE B", Filter::All, Sort::Newest), ["b"]);
-        assert_eq!(find("show", Filter::All, Sort::Newest).len(), 3);
+        assert_eq!(find("", all, Sort::Newest), ["c", "b", "a"]);
+        assert_eq!(find("", unplayed, Sort::Oldest), ["b", "c"]);
+        assert_eq!(find("", started, Sort::Newest), ["c"]);
+        assert_eq!(find("", favorites, Sort::Newest), ["b"]);
+        assert_eq!(find("", all, Sort::Shortest)[0], "c");
+        assert_eq!(find(" EPISODE B", all, Sort::Newest), ["b"]);
+        assert_eq!(find("show", all, Sort::Newest).len(), 3);
+        library.set_hidden(&ids[..2], true).unwrap();
+        library.set_hidden(&ids[..1], true).unwrap();
+        assert_eq!(find("", all, Sort::Newest), ["c"]);
+        let hidden = |hidden| Filters { hidden, ..all };
+        assert_eq!(find("", hidden(Some(true)), Sort::Newest), ["b", "a"]);
+        assert_eq!(find("", hidden(None), Sort::Newest).len(), 3);
+        library.set_hidden(&ids, false).unwrap();
+        assert_eq!(find("", all, Sort::Newest).len(), 3);
         library
             .change_episode(ids[1], |e| e.favorite = false)
             .unwrap();
-        assert!(find("", Filter::Favorites, Sort::Newest).is_empty());
+        assert!(find("", favorites, Sort::Newest).is_empty());
     }
 
     #[test]

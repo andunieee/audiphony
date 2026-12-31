@@ -2,11 +2,12 @@ use freya::{icons::lucide, prelude::*, router::RouterContext};
 
 use super::add::subscribed;
 use super::episodes::FindBar;
+use super::pull::Pull;
 use super::row::{EpisodeList, ListKind, Older};
 use crate::{
     app::Route,
     fmt,
-    library::{Filter, arrange},
+    library::{Filters, arrange},
     previews::is_preview,
     store::{Arrivals, Podcast, PodcastId, Sort},
     system,
@@ -52,7 +53,7 @@ impl Component for PodcastScreen {
         let mut leaving = use_state(|| false);
         let mut finding = use_state(|| false);
         let mut query = use_state(String::new);
-        let mut filter = use_state(Filter::default);
+        let mut filters = use_state(Filters::default);
         let Some(podcast) = loaded(engine.podcast(id)) else {
             return rect()
                 .expanded()
@@ -141,7 +142,7 @@ impl Component for PodcastScreen {
             move || {
                 finding.toggle();
                 query.set(String::new());
-                filter.set(Filter::All);
+                filters.set(Filters::default());
             },
         );
         let settings_button = icon_button(
@@ -296,14 +297,14 @@ impl Component for PodcastScreen {
         } else if episodes.is_empty() {
             empty("This podcast has no episodes.").into_element()
         } else {
-            let is_plain = query.read().trim().is_empty() && filter() == Filter::All;
+            let is_plain = query.read().trim().is_empty() && filters() == Filters::default();
             let older = podcast.depth().map(|depth| Older {
                 podcast: id,
                 depth,
                 first: podcast.sort == Sort::Oldest,
                 at_once: is_plain && podcast.sort == Sort::Newest,
             });
-            let shown = arrange(episodes, &query.read(), filter(), podcast.sort);
+            let shown = arrange(episodes, &query.read(), filters(), podcast.sort);
             let sorter = engine.clone();
             rect()
                 .expanded()
@@ -311,9 +312,16 @@ impl Component for PodcastScreen {
                 .maybe(finding(), |el| {
                     el.child(FindBar {
                         query,
-                        filter,
-                        sort: podcast.sort,
-                        on_sort: EventHandler::new(move |sort| sorter.set_sort(id, sort)),
+                        filters,
+                        usual: Filters::USUAL,
+                        own_order: None,
+                        sort: Some(podcast.sort),
+                        on_sort: EventHandler::new(move |sort: Option<Sort>| {
+                            if let Some(sort) = sort {
+                                sorter.set_sort(id, sort);
+                            }
+                        }),
+                        folding: None,
                     })
                 })
                 .child(rect().width(Size::fill()).height(Size::flex(1.)).child(
@@ -349,12 +357,25 @@ impl Component for PodcastScreen {
                     .chain([find_button.into_element(), settings_button.into_element()])
                     .collect(),
             ))
-            .child(top)
             .child(
                 rect()
                     .width(Size::fill())
                     .height(Size::flex(1.))
-                    .child(content),
+                    .child(Pull {
+                        podcast: Some(id),
+                        enabled: !previewed && !about(),
+                        child: rect()
+                            .expanded()
+                            .content(Content::flex())
+                            .child(top)
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::flex(1.))
+                                    .child(content),
+                            )
+                            .into_element(),
+                    }),
             )
     }
 }

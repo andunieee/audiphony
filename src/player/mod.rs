@@ -434,7 +434,6 @@ impl Worker {
         self.state.position_ms = self.resume_from()?;
         let library = &self.around.library;
         library.see(id)?;
-        library.unqueue(id)?;
         library.set_current(Some(id))?;
         self.load_next_source()?;
         self.save();
@@ -564,8 +563,8 @@ impl Worker {
     }
 
     fn next(&mut self) -> Result<()> {
-        match self.around.library.queue_ids().first() {
-            Some(id) => self.play(*id),
+        match self.around.library.next_in_queue()? {
+            Some(id) => self.play(id),
             None => Ok(()),
         }
     }
@@ -700,9 +699,9 @@ impl Worker {
             self.state.status = Status::Paused;
             anyhow::bail!("The connection was lost");
         }
+        let next = self.around.library.next_in_queue()?;
         self.around.library.finish(id)?;
-        let goes_on = self.state.sleep != Some(Sleep::EpisodeEnd)
-            && !self.around.library.queue_ids().is_empty();
+        let goes_on = self.state.sleep != Some(Sleep::EpisodeEnd) && next.is_some();
         // Android may not let it start again once it stopped.
         if goes_on {
             self.forget();
@@ -714,9 +713,14 @@ impl Worker {
         (self.around.changed)();
         if self.state.sleep == Some(Sleep::EpisodeEnd) {
             self.state.sleep = None;
+            if let Some(next) = next
+                && self.set_now(next)?
+            {
+                self.around.library.set_current(Some(next))?;
+            }
             return Ok(());
         }
-        self.next()
+        next.map_or(Ok(()), |next| self.play(next))
     }
 
     fn measure(&mut self) {

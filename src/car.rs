@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::{
     engine::Engine,
-    library::{EpisodeView, Filter, arrange},
+    library::{EpisodeView, Filters, arrange},
     screens::summary,
     store::{EpisodeId, PodcastId, Sort},
 };
@@ -51,7 +51,7 @@ pub fn browse(engine: &Engine, at: &str) -> Result<Vec<Item>> {
         _ => match number(at, "podcast:").map(PodcastId) {
             Some(id) => {
                 let sort = library.podcast(id)?.map_or(Sort::Newest, |p| p.sort);
-                arrange(library.episodes_of(id)?, "", Filter::All, sort)
+                arrange(library.episodes_of(id)?, "", Filters::default(), sort)
             }
             None => vec![],
         },
@@ -68,7 +68,11 @@ pub fn episode_at(id: &str) -> Option<EpisodeId> {
 /// The latest unplayed episode that what was said fits.
 pub fn find(engine: &Engine, words: &str) -> Result<Option<EpisodeId>> {
     let all = engine.library().all_episodes()?;
-    let found = arrange(all, words, Filter::Unplayed, Sort::Newest);
+    let unplayed = Filters {
+        played: Some(false),
+        ..Filters::default()
+    };
+    let found = arrange(all, words, unplayed, Sort::Newest);
     Ok(found.first().map(|view| view.episode.id))
 }
 
