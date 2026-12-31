@@ -99,6 +99,8 @@ pub fn use_app(engine: Engine) {
     use_provide_context(move || Wide(wide));
     let asking = use_state(Vec::new);
     use_provide_context(move || Asking(asking));
+    let asking_to_play = use_state(|| None);
+    use_provide_context(move || AskingToPlay(asking_to_play));
     let picked = use_state(Vec::new);
     use_provide_context(move || Picked(picked));
     use_browsing();
@@ -228,6 +230,7 @@ impl Component for Shell {
         let wide = wide_state();
         let route = use_route::<Route>();
         let mut asking = use_consume::<Asking>().0;
+        let mut asking_to_play = use_consume::<AskingToPlay>().0;
         let mut picked = use_consume::<Picked>().0;
         use_side_effect_with_deps(&route, move |_| {
             if !picked.peek().is_empty() {
@@ -279,6 +282,7 @@ impl Component for Shell {
             .padding((insets.top, insets.right, insets.bottom, insets.left))
             .child(Tint)
             .child(DownloadDialog)
+            .child(PlayDialog)
             .on_sized(move |e: Event<SizedEventData>| {
                 wide_state.set_if_modified(e.area.width() >= SIDEBAR_FROM)
             })
@@ -290,6 +294,9 @@ impl Component for Shell {
                 let command = match key {
                     NamedKey::BrowserBack if !asking.peek().is_empty() => {
                         return asking.set(vec![]);
+                    }
+                    NamedKey::BrowserBack if asking_to_play.peek().is_some() => {
+                        return asking_to_play.set(None);
                     }
                     NamedKey::BrowserBack | NamedKey::Escape if !picked.peek().is_empty() => {
                         return picked.set(vec![]);
@@ -467,7 +474,7 @@ impl Component for MiniPlayer {
                     .spacing(8.)
                     .child(now_playing(&engine, &player, &colors, 44.))
                     .child(speed_button(&engine, &player))
-                    .child(play_button(&engine, &player, 42.)),
+                    .child(ToggleButton { size: 42. }),
             )
     }
 }
@@ -496,7 +503,7 @@ impl Component for PlayerBar {
                 back: true,
                 size: 42.,
             })
-            .child(play_button(&engine, &player, 46.))
+            .child(ToggleButton { size: 46. })
             .child(SkipButton {
                 back: false,
                 size: 42.,
@@ -579,6 +586,60 @@ impl Component for DownloadDialog {
                         true,
                         |engine, id| engine.download(id),
                     )))
+            })
+    }
+}
+
+/// Asks whether to download an episode without Wi-Fi to play it, or to stream it.
+#[derive(PartialEq)]
+struct PlayDialog;
+
+impl Component for PlayDialog {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let mut asking = use_consume::<AskingToPlay>().0;
+        let asked = *asking.read();
+        let can_stream = asked
+            .and_then(|(id, _)| loaded(engine.episode(id)))
+            .is_some_and(|view| view.can_stream());
+        Popup::new()
+            .width(Size::px(320.))
+            .background(colors.surface)
+            .color(colors.text)
+            .on_close_request(move |_| asking.set(None))
+            .map(asked, |popup, (id, from)| {
+                let downloader = engine.clone();
+                let download = text_button("Download now", true, move || {
+                    asking.set(None);
+                    downloader.act(id, move |engine, id| {
+                        engine.download(id);
+                        play_as(engine, Command::Play(id), from);
+                    });
+                });
+                let streamer = engine.clone();
+                let other = if can_stream {
+                    text_button("Stream", false, move || {
+                        asking.set(None);
+                        streamer.act(id, move |engine, id| {
+                            play_as(engine, Command::Stream(id), from)
+                        });
+                    })
+                } else {
+                    text_button("Cancel", false, move || asking.set(None))
+                };
+                let text = if can_stream {
+                    "Download it now to play it, or stream it?"
+                } else {
+                    "Download it now anyway to play it?"
+                };
+                popup
+                    .child(PopupTitle::new("Not on Wi-Fi".to_owned()))
+                    .child(
+                        PopupContent::new()
+                            .child(label().font_size(14.).color(colors.dim).text(text)),
+                    )
+                    .child(PopupButtons::new().child(other).child(download))
             })
     }
 }

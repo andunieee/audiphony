@@ -24,6 +24,8 @@ pub struct Settings {
     /// An episode left this close to its end counts as played.
     pub played_left_secs: u16,
     pub delete_played: bool,
+    /// Play what is not downloaded without downloading it.
+    pub stream: bool,
     /// Or else they stay in it, marked as played.
     pub unqueue_played: bool,
     pub notify: bool,
@@ -43,6 +45,7 @@ impl Default for Settings {
             rewind: true,
             played_left_secs: 30,
             delete_played: false,
+            stream: false,
             unqueue_played: true,
             notify: true,
             favorite_episodes: false,

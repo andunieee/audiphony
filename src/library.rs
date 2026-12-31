@@ -45,6 +45,16 @@ impl EpisodeView {
         let mut audio = self.episode.audio.iter();
         audio.all(|audio| !audio.url.starts_with("http"))
     }
+
+    /// YouTube videos have to be downloaded.
+    pub fn can_stream(&self) -> bool {
+        let mut audio = self.episode.audio.iter();
+        audio.any(|audio| audio.url.starts_with("http") && !audio.is_page)
+    }
+
+    pub fn is_downloaded(&self) -> bool {
+        (self.download.as_ref()).is_some_and(|d| d.state == DownloadState::Done)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

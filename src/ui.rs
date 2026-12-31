@@ -4,6 +4,7 @@ use freya::{prelude::*, router::RouterContext};
 
 use crate::{
     app::Route,
+    downloads::DownloadState,
     engine::{Engine, Progress},
     fmt, icons,
     player::{Command, PlayerState, Status},
@@ -114,6 +115,62 @@ pub struct Current(pub State<(Option<EpisodeId>, Status)>);
 /// The episodes to ask how to download.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Asking(pub State<Vec<EpisodeId>>);
+
+/// The episode to ask how to play, and from where.
+#[derive(Clone, Copy, PartialEq)]
+pub struct AskingToPlay(pub State<Option<(EpisodeId, Option<u64>)>>);
+
+/// Plays episodes, asking first if one is neither here nor to be had over Wi-Fi.
+#[derive(Clone, PartialEq)]
+pub struct Play {
+    engine: Engine,
+    asking: State<Option<(EpisodeId, Option<u64>)>>,
+}
+
+pub fn use_play() -> Play {
+    Play {
+        engine: use_engine(),
+        asking: use_consume::<AskingToPlay>().0,
+    }
+}
+
+impl Play {
+    pub fn start(&self, id: EpisodeId, from: Option<u64>) {
+        if self.has_to_ask(id) {
+            let mut asking = self.asking;
+            asking.set(Some((id, from)));
+        } else {
+            self.engine.act(id, move |engine, id| {
+                play_as(engine, Command::Play(id), from)
+            });
+        }
+    }
+
+    pub fn toggle(&self) {
+        let state = self.engine.player().state().borrow().clone();
+        match state.now {
+            Some(now) if !state.running() && !state.streaming => self.start(now.episode, None),
+            _ => self.engine.player().send(Command::Toggle),
+        }
+    }
+
+    fn has_to_ask(&self, id: EpisodeId) -> bool {
+        let Some(view) = loaded(self.engine.episode(id)) else {
+            return false;
+        };
+        let is_coming = (view.download.as_ref())
+            .is_some_and(|d| matches!(d.state, DownloadState::Done | DownloadState::Pending));
+        let streams = self.engine.library().settings().stream && view.can_stream();
+        !self.engine.on_wifi() && !view.is_local() && !is_coming && !streams
+    }
+}
+
+pub fn play_as(engine: &Engine, command: Command, from: Option<u64>) {
+    engine.player().send(command);
+    if let Some(ms) = from {
+        engine.player().send(Command::SeekTo(ms));
+    }
+}
 
 /// The episodes picked in a list to do something with them all.
 #[derive(Clone, Copy, PartialEq)]
@@ -539,16 +596,36 @@ pub fn setting(title: &str, detail: &str, control: impl Into<Element>) -> Rect {
         .child(control)
 }
 
-pub fn play_button(engine: &Engine, player: &PlayerState, size: f32) -> Rect {
-    let glyph = if player.running() {
-        icons::pause()
-    } else {
-        icons::play()
-    };
-    let engine = engine.clone();
-    round_button(glyph, size, Color::WHITE, accent(), move || {
-        engine.player().send(Command::Toggle)
-    })
+/// Plays or pauses. While the episode downloads it shows how far that is.
+#[derive(PartialEq)]
+pub struct ToggleButton {
+    pub size: f32,
+}
+
+impl Component for ToggleButton {
+    fn render(&self) -> impl IntoElement {
+        let play = use_play();
+        let size = self.size;
+        let progress = use_consume::<Downloading>().0;
+        let player = use_consume::<Playing>().0;
+        let player = player.read();
+        let glyph = if player.running() {
+            icons::pause()
+        } else {
+            icons::play()
+        };
+        let fetched = (player.now.as_ref().filter(|_| player.downloading))
+            .and_then(|now| progress.read().get(&now.episode).copied());
+        let button = round_button(glyph, size, Color::WHITE, accent(), move || play.toggle());
+        match fetched {
+            Some((size_now, Some(total))) => {
+                let percent = size_now * 100 / total.max(1);
+                let text = line(format!("{percent}%"), size * 0.28, Color::WHITE);
+                button.children([text.font_weight(FontWeight::BOLD).into_element()])
+            }
+            _ => button,
+        }
+    }
 }
 
 /// Shows the speed, and switches to the next preset. Holding it opens the settings.

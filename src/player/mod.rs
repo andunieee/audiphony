@@ -60,6 +60,10 @@ pub struct PlayerState {
     pub speed: u16,
     pub sleep: Option<Sleep>,
     pub error: Option<String>,
+    /// It plays once its download is done.
+    pub downloading: bool,
+    /// It comes from the network, not from a file.
+    pub streaming: bool,
 }
 
 impl PlayerState {
@@ -70,6 +74,7 @@ impl PlayerState {
     /// The podcast, or that it is not playing yet.
     pub fn subtitle(&self) -> String {
         match (&self.now, self.status) {
+            (Some(_), _) if self.downloading => "Downloading…".into(),
             (Some(_), Status::Loading) => "Loading…".into(),
             (Some(now), _) => now.podcast_title.clone(),
             (None, _) => String::new(),
@@ -112,7 +117,10 @@ pub trait Backend: Send {
 }
 
 pub enum Command {
+    /// Downloads it first, if the network is for that.
     Play(EpisodeId),
+    /// Plays without downloading.
+    Stream(EpisodeId),
     Toggle,
     Next,
     Stop,
@@ -124,8 +132,6 @@ pub enum Command {
     /// The speed or whether the episode still exists may have changed.
     Reload,
     Update(u64, Update),
-    /// The address of the audio in a page.
-    Found(u64, Result<String, String>),
     Shutdown(mpsc::Sender<()>),
     /// Answers once everything sent before is handled.
     #[cfg(test)]
@@ -140,15 +146,14 @@ pub struct Player {
     state: watch::Receiver<PlayerState>,
 }
 
-pub type OnFound = Box<dyn FnOnce(Result<String, String>) + Send>;
-
 /// Where the player finds files and whom it tells that the library changed.
 pub struct Surroundings {
     pub library: Arc<Library>,
     pub cover: Box<dyn Fn(&str) -> Option<PathBuf> + Send>,
     pub changed: Box<dyn Fn() + Send>,
     pub played: Box<dyn Fn(EpisodeId) + Send>,
-    pub look_up: Box<dyn Fn(EpisodeId, String, OnFound) + Send>,
+    /// Starts a download, unless the network is not for that. `Reload` follows once it ends.
+    pub fetch: Box<dyn Fn(EpisodeId) -> bool + Send>,
 }
 
 impl Player {
@@ -180,8 +185,6 @@ impl Player {
         let (out, state) = watch::channel(PlayerState::default());
         let mut worker = Worker {
             around,
-            tx: tx.clone(),
-            looking: false,
             start_backend,
             backend: None,
             state: PlayerState::default(),
@@ -190,7 +193,7 @@ impl Player {
             loaded: false,
             ready: false,
             seek_when_ready: None,
-            remote: false,
+            ahead: None,
             real_duration_ms: None,
             sources: VecDeque::new(),
             saved: Instant::now(),
@@ -227,9 +230,6 @@ impl Player {
 
 struct Worker {
     around: Surroundings,
-    tx: mpsc::Sender<Command>,
-    /// For the address of the current episode.
-    looking: bool,
     start_backend: StartBackend,
     backend: Option<Box<dyn Backend>>,
     state: PlayerState,
@@ -240,7 +240,8 @@ struct Worker {
     /// The backend can seek in it.
     ready: bool,
     seek_when_ready: Option<u64>,
-    remote: bool,
+    /// The last one downloaded before its turn.
+    ahead: Option<EpisodeId>,
     /// As the backend tells it: what feeds say is often off.
     real_duration_ms: Option<u64>,
     /// What else to try if the current source fails.
@@ -296,8 +297,9 @@ impl Worker {
 
     fn handle(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::Play(id) => {
-                if self.current() == Some(id) && self.looking {
+            Command::Play(id) | Command::Stream(id) => {
+                let stream = matches!(command, Command::Stream(_));
+                if self.current() == Some(id) && self.state.downloading && !stream {
                     return Ok(());
                 }
                 if self.current() == Some(id) && self.loaded {
@@ -306,20 +308,20 @@ impl Worker {
                     }
                     return Ok(());
                 }
-                self.play(id)
+                self.play(id, stream)
             }
             Command::Toggle => {
                 let Some(id) = self.current() else {
                     return self.next();
                 };
-                if self.looking {
-                    self.stop_looking();
+                if self.state.downloading {
+                    self.stop_waiting();
                     Ok(())
                 } else if self.loaded {
                     self.set_paused(self.state.running());
                     Ok(())
                 } else {
-                    self.play(id)
+                    self.play(id, self.state.streaming)
                 }
             }
             Command::Next => self.next(),
@@ -358,17 +360,7 @@ impl Worker {
             Command::Update(ticket, update) if ticket == self.ticket && self.loaded => {
                 self.update(update)
             }
-            Command::Found(ticket, found) if ticket == self.ticket && self.looking => {
-                self.looking = false;
-                match found {
-                    Ok(url) => {
-                        self.load(url);
-                        Ok(())
-                    }
-                    Err(reason) => self.failed(reason),
-                }
-            }
-            Command::Update(..) | Command::Found(..) | Command::Shutdown(_) => Ok(()),
+            Command::Update(..) | Command::Shutdown(_) => Ok(()),
         }
     }
 
@@ -390,7 +382,8 @@ impl Worker {
         let Some(view) = library.episode(id)? else {
             return Ok(false);
         };
-        self.sources = view.episode.audio.into();
+        let playable = view.episode.audio.into_iter().filter(|a| !a.is_page);
+        self.sources = playable.collect();
         if let Some(download) = view.download
             && download.state == DownloadState::Done
             && download.file.is_file()
@@ -418,11 +411,13 @@ impl Worker {
             position_ms: view.episode.position_ms,
             duration_ms: view.duration_ms,
             error: None,
+            downloading: false,
+            streaming: false,
         };
         Ok(true)
     }
 
-    fn play(&mut self, id: EpisodeId) -> Result<()> {
+    fn play(&mut self, id: EpisodeId, stream: bool) -> Result<()> {
         if self.current() == Some(id) {
             self.save();
         } else {
@@ -435,9 +430,67 @@ impl Worker {
         let library = &self.around.library;
         library.see(id)?;
         library.set_current(Some(id))?;
-        self.load_next_source()?;
+        let stream = stream || library.settings().stream;
+        let is_here = (self.sources.front()).is_some_and(|audio| !audio.url.starts_with("http"));
+        let can_stream = !self.sources.is_empty();
+        if is_here || (stream && can_stream) {
+            self.load_next_source()?;
+        } else if (self.around.fetch)(id) {
+            self.wait_for_download()?;
+        } else if can_stream {
+            self.load_next_source()?;
+        } else {
+            self.unload();
+            self.failed("It has to be downloaded, and there is no Wi-Fi".into())?;
+        }
         self.save();
+        self.fetch_ahead()?;
         (self.around.changed)();
+        Ok(())
+    }
+
+    fn wait_for_download(&mut self) -> Result<()> {
+        self.unload();
+        self.start_backend()?;
+        self.state.downloading = true;
+        self.announce();
+        Ok(())
+    }
+
+    /// Plays what was waited for, or stops waiting if it will not come.
+    fn check_download(&mut self, id: EpisodeId) -> Result<()> {
+        let download = self.around.library.download(id);
+        let error = match download.map(|download| download.state) {
+            Some(DownloadState::Pending) => return Ok(()),
+            Some(DownloadState::Done) => return self.play(id, false),
+            Some(DownloadState::Failed { reason }) => Some(reason),
+            Some(DownloadState::Waiting) => Some("The download waits for Wi-Fi".into()),
+            None => None,
+        };
+        self.stop_waiting();
+        self.state.error = error;
+        Ok(())
+    }
+
+    /// Downloads the next in the queue before its turn. Once only, as the user may cancel it.
+    fn fetch_ahead(&mut self) -> Result<()> {
+        let library = &self.around.library;
+        if !self.state.running() {
+            return Ok(());
+        }
+        let stream = library.settings().stream;
+        let Some(next) = library
+            .next_in_queue()?
+            .filter(|id| self.ahead != Some(*id))
+        else {
+            return Ok(());
+        };
+        let is_missing = (library.episode(next)?).is_some_and(|view| {
+            !view.is_local() && view.download.is_none() && !(stream && view.can_stream())
+        });
+        if is_missing && (self.around.fetch)(next) {
+            self.ahead = Some(next);
+        }
         Ok(())
     }
 
@@ -479,17 +532,23 @@ impl Worker {
     }
 
     fn load_next_source(&mut self) -> Result<()> {
-        (self.loaded, self.ready, self.seek_when_ready) = (false, false, None);
-        self.looking = false;
-        self.real_duration_ms = None;
-        self.ticket += 1;
+        self.unload();
         let Some(source) = self.sources.pop_front() else {
             self.state.status = Status::Paused;
             anyhow::bail!("This episode has no audio");
         };
-        let Some(id) = self.current() else {
-            return Ok(());
-        };
+        self.start_backend()?;
+        self.load(source.url);
+        Ok(())
+    }
+
+    fn unload(&mut self) {
+        (self.loaded, self.ready, self.seek_when_ready) = (false, false, None);
+        self.real_duration_ms = None;
+        self.ticket += 1;
+    }
+
+    fn start_backend(&mut self) -> Result<()> {
         if self.backend.is_none() {
             match (self.start_backend)() {
                 Ok(backend) => self.backend = Some(backend),
@@ -499,21 +558,14 @@ impl Worker {
                 }
             }
         }
-        if !source.is_page {
-            self.load(source.url);
-            return Ok(());
-        }
-        self.looking = true;
+        Ok(())
+    }
+
+    fn announce(&mut self) {
         self.state.status = Status::Loading;
         if let (Some(track), Some(backend)) = (self.track(String::new()), &self.backend) {
             backend.announce(self.ticket, track);
         }
-        let (tx, ticket) = (self.tx.clone(), self.ticket);
-        let tell = move |found| {
-            let _ = tx.send(Command::Found(ticket, found));
-        };
-        (self.around.look_up)(id, source.url, Box::new(tell));
-        Ok(())
     }
 
     fn track(&self, source: String) -> Option<Track> {
@@ -530,7 +582,7 @@ impl Worker {
     }
 
     fn load(&mut self, url: String) {
-        self.remote = url.starts_with("http");
+        self.state.streaming = url.starts_with("http");
         if let (Some(track), Some(backend)) = (self.track(url), &self.backend) {
             backend.load(self.ticket, track);
             self.loaded = true;
@@ -538,8 +590,8 @@ impl Worker {
         }
     }
 
-    fn stop_looking(&mut self) {
-        self.looking = false;
+    fn stop_waiting(&mut self) {
+        self.state.downloading = false;
         self.ticket += 1;
         self.state.status = Status::Paused;
         if let Some(backend) = &self.backend {
@@ -564,7 +616,7 @@ impl Worker {
 
     fn next(&mut self) -> Result<()> {
         match self.around.library.next_in_queue()? {
-            Some(id) => self.play(id),
+            Some(id) => self.play(id, false),
             None => Ok(()),
         }
     }
@@ -578,7 +630,7 @@ impl Worker {
 
     fn forget(&mut self) {
         self.ticket += 1;
-        (self.loaded, self.ready, self.looking) = (false, false, false);
+        (self.loaded, self.ready) = (false, false);
         self.real_duration_ms = None;
         self.state = PlayerState {
             speed: self.state.speed,
@@ -636,7 +688,8 @@ impl Worker {
             self.state.speed = library.settings().speed;
             return Ok(());
         };
-        if library.episode(now.episode)?.is_none() {
+        let episode = now.episode;
+        if library.episode(episode)?.is_none() {
             self.clear();
             self.state.speed = self.around.library.settings().speed;
             return Ok(());
@@ -655,7 +708,10 @@ impl Worker {
                 backend.set_boost(boost_db);
             }
         }
-        Ok(())
+        if self.state.downloading {
+            self.check_download(episode)?;
+        }
+        self.fetch_ahead()
     }
 
     fn update(&mut self, update: Update) -> Result<()> {
@@ -693,7 +749,7 @@ impl Worker {
         let left = self
             .real_duration_ms
             .map_or(0, |d| d.saturating_sub(self.state.position_ms));
-        if self.remote && self.ready && left > END_SLACK_MS {
+        if self.state.streaming && self.ready && left > END_SLACK_MS {
             self.save();
             (self.loaded, self.ready) = (false, false);
             self.state.status = Status::Paused;
@@ -720,7 +776,7 @@ impl Worker {
             }
             return Ok(());
         }
-        next.map_or(Ok(()), |next| self.play(next))
+        next.map_or(Ok(()), |next| self.play(next, false))
     }
 
     fn measure(&mut self) {

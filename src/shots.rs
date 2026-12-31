@@ -322,6 +322,37 @@ fn asks_before_downloading_without_wifi() {
     press(&mut runner, "Cancel");
     settle(&mut runner, "cancelled.png");
     assert_eq!(state(), None);
+
+    let shows = |runner: &freya_testing::TestingRunner, text: &str| {
+        let found = runner.find(|_, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then_some(())
+        });
+        found.is_some()
+    };
+    let play = (332., 226.);
+    tap(&mut runner, play);
+    settle(&mut runner, "play.png");
+    assert!(shows(&runner, "Download now") && shows(&runner, "Stream"));
+    assert!(
+        engine
+            .player()
+            .state()
+            .borrow()
+            .now
+            .as_ref()
+            .unwrap()
+            .episode
+            != episode
+    );
+    let as_page = |episode: &mut Episode| episode.audio[0].is_page = true;
+    engine.change(|library| library.change_episode(episode, as_page));
+    settle(&mut runner, "play-video.png");
+    assert!(shows(&runner, "Download now") && !shows(&runner, "Stream"));
+    press(&mut runner, "Cancel");
+    settle(&mut runner, "play-cancelled.png");
+    assert!(!shows(&runner, "Download now"));
+    assert_eq!(state(), None);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -850,7 +881,7 @@ fn notes_scroll_and_skip_buttons_can_be_held() {
 
     let mut runner = start(Route::Episode { id: episode.0 }, 800.);
     let chapters = |runner: &freya_testing::TestingRunner| place(runner, "Chapters").unwrap().1;
-    let notes = 525.;
+    let notes = 569.;
     for x in [149., 150.] {
         runner.move_cursor_to((x, notes));
         wait(&mut runner, 50);
@@ -870,7 +901,7 @@ fn notes_scroll_and_skip_buttons_can_be_held() {
     };
     assert!(selected(&runner));
 
-    let mut runner = start(Route::Episode { id: episode.0 }, 660.);
+    let mut runner = start(Route::Episode { id: episode.0 }, 704.);
     let before = chapters(&runner);
     runner.press_touch_at((150., notes));
     for i in 1..=6 {

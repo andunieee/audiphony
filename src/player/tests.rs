@@ -7,7 +7,8 @@ use crate::library::tests::{library, subscribe};
 struct Fake {
     loads: Mutex<Vec<(u64, Track)>>,
     announced: Mutex<Vec<(u64, Track)>>,
-    lookups: Mutex<Vec<(String, OnFound)>>,
+    fetched: Mutex<Vec<EpisodeId>>,
+    on_wifi: Mutex<bool>,
     position: Mutex<Option<u64>>,
     duration: Mutex<Option<u64>>,
     speed: Mutex<f64>,
@@ -50,20 +51,28 @@ struct Setup {
 }
 
 fn setup(prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
-    let library = Arc::new(library());
+    setup_with(library(), prepare)
+}
+
+fn setup_with(library: Library, prepare: impl FnOnce(&Library, &[EpisodeId])) -> Setup {
+    let library = Arc::new(library);
     let (podcast, ids) = subscribe(&library, &["a", "b", "c"]);
     prepare(&library, &ids);
     let fake = Arc::new(Fake::default());
     let (tx, rx) = mpsc::channel();
-    let (backend, lookups) = (fake.clone(), fake.clone());
+    let (backend, network) = (fake.clone(), fake.clone());
     let player = Player::with(
         Surroundings {
             library: library.clone(),
             cover: Box::new(|_| None),
             changed: Box::new(|| {}),
             played: Box::new(|_| {}),
-            look_up: Box::new(move |_, page, tell| {
-                lookups.lookups.lock().unwrap().push((page, tell));
+            fetch: Box::new(move |id| {
+                let on_wifi = *network.on_wifi.lock().unwrap();
+                if on_wifi {
+                    network.fetched.lock().unwrap().push(id);
+                }
+                on_wifi
             }),
         },
         Box::new(move || Ok(Box::new(backend.clone()))),
@@ -198,53 +207,73 @@ fn played_episodes_can_stay_in_the_queue() {
 }
 
 #[test]
-fn looks_up_pages() {
-    let s = setup(|library, ids| {
+fn downloads_before_playing() {
+    let dir = std::env::temp_dir().join(format!("audiphony-player-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = setup_with(Library::open(&dir).unwrap(), |library, ids| {
         library.enqueue(ids[1], false).unwrap();
-        let podcast = library.podcasts().unwrap()[0].podcast.id;
-        let mut feed = crate::library::tests::feed(&["a", "b", "c"]);
-        for episode in &mut feed.episodes {
-            episode.audio[0].is_page = true;
-        }
-        let known = crate::store::Synced::default();
-        library.update_podcast(podcast, &feed, known).unwrap();
     });
-    let look = || s.fake.lookups.lock().unwrap().pop().unwrap();
-    s.player.send(Command::Play(s.ids[0]));
-    assert_eq!(s.state().status, Status::Loading);
-    let (page, stale) = look();
-    assert_eq!(page, "https://a.com/a.mp3");
+    let [a, b, c] = s.ids[..] else { panic!() };
+    *s.fake.on_wifi.lock().unwrap() = true;
+    s.library.start_download(a).unwrap();
+    s.player.send(Command::Play(a));
+    let state = s.state();
+    assert!(state.downloading && state.status == Status::Loading);
+    assert_eq!(*s.fake.fetched.lock().unwrap(), [a, b]);
     assert_eq!(s.fake.announced.lock().unwrap().len(), 1);
-    s.player.send(Command::Play(s.ids[0]));
-    s.state();
-    assert!(s.fake.lookups.lock().unwrap().is_empty());
-    s.player.send(Command::Toggle);
-    assert_eq!(s.state().status, Status::Paused);
-    stale(Ok("https://stale".into()));
-    s.state();
-    assert!(s.fake.loads.lock().unwrap().is_empty());
-
-    s.player.send(Command::Toggle);
     s.player.send(Command::SeekTo(20_000));
-    s.state();
-    look().1(Ok("https://fresh".into()));
-    s.state();
-    let (_, track) = s.last_load();
-    assert_eq!(
-        (track.source.as_str(), track.start_ms),
-        ("https://fresh", 20_000)
-    );
-    s.tell(Update::Loaded);
-    assert_eq!(s.state().status, Status::Playing);
+    s.player.send(Command::Reload);
+    assert!(s.state().downloading);
+    assert_eq!(s.fake.fetched.lock().unwrap().len(), 2);
 
-    s.tell(Update::Ended);
-    assert_eq!(s.playing(), Some(s.ids[1]));
-    look().1(Err("refused".into()));
+    s.library.finish_download(a, "mp3").unwrap();
+    s.player.send(Command::Reload);
+    let state = s.state();
+    assert!(!state.downloading && !state.streaming);
+    let (_, track) = s.last_load();
+    assert!(!track.source.starts_with("http"));
+    assert_eq!(track.start_ms, 20_000);
+
+    s.library.start_download(c).unwrap();
+    s.player.send(Command::Play(c));
+    s.player.send(Command::Toggle);
+    let state = s.state();
+    assert_eq!((state.status, state.downloading), (Status::Paused, false));
+    s.library.finish_download(c, "mp3").unwrap();
+    s.player.send(Command::Reload);
+    assert_eq!(s.state().status, Status::Paused);
+    assert_eq!(s.fake.loads.lock().unwrap().len(), 1);
+
+    s.library.start_download(b).unwrap();
+    s.player.send(Command::Play(b));
+    s.library.fail_download(b, "refused".into());
+    s.player.send(Command::Reload);
     let state = s.state();
     assert_eq!(
         (state.status, state.error.as_deref()),
         (Status::Paused, Some("refused"))
     );
+    s.player.send(Command::Stream(b));
+    assert!(s.state().streaming);
+    assert!(s.last_load().1.source.starts_with("http"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn never_streams_videos() {
+    let s = setup(|library, ids| {
+        let as_page = |episode: &mut Episode| episode.audio[0].is_page = true;
+        library.change_episode(ids[0], as_page).unwrap();
+        library.change_settings(|s| s.stream = true).unwrap();
+    });
+    s.player.send(Command::Stream(s.ids[0]));
+    let state = s.state();
+    assert_eq!(state.status, Status::Paused);
+    assert!(state.error.is_some());
+    *s.fake.on_wifi.lock().unwrap() = true;
+    s.player.send(Command::Toggle);
+    assert!(s.state().downloading);
+    assert!(s.fake.loads.lock().unwrap().is_empty());
 }
 
 #[test]

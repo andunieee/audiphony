@@ -8,6 +8,7 @@ use crate::{
     engine::Engine,
     fmt, icons,
     library::EpisodeView,
+    player::Command,
     previews::is_preview,
     store::{EpisodeId, NotesFormat},
     system,
@@ -22,6 +23,7 @@ pub struct EpisodeScreen {
 impl Component for EpisodeScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
+        let play = use_play();
         let colors = colors();
         let id = engine.current_episode(EpisodeId(self.id));
         use_hook(|| {
@@ -132,7 +134,7 @@ impl Component for EpisodeScreen {
         }
         content.push(Chapters { episode: id }.into_element());
         if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
-            content.push(shown_notes(&engine, &view, &notes).into_element());
+            content.push(shown_notes(&engine, &play, &view, &notes).into_element());
         }
         rect()
             .expanded()
@@ -148,20 +150,20 @@ impl Component for EpisodeScreen {
 }
 
 /// The notes, where pressing a time plays from it.
-fn shown_notes(engine: &Engine, view: &EpisodeView, notes: &str) -> Prose {
+fn shown_notes(engine: &Engine, play: &Play, view: &EpisodeView, notes: &str) -> Prose {
     let id = view.episode.id;
     let pieces = fmt::split_times(notes).into_iter().map(|(piece, ms)| {
         let ms = ms.filter(|ms| view.duration_ms.is_none_or(|all| *ms < all));
         let Some(ms) = ms else {
             return Piece::Text(piece.to_owned());
         };
-        let engine = engine.clone();
+        let (engine, play) = (engine.clone(), play.clone());
         Piece::Inline(
             rect()
                 .cursor(CursorIcon::Pointer)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
-                    play_from(&engine, id, ms);
+                    play_from(&engine, &play, id, ms);
                 })
                 .child(line(piece, 15., accent()))
                 .into_element(),
@@ -181,10 +183,19 @@ fn links(engine: &Engine, view: &EpisodeView) -> Rect {
         .filter(|_| !view.is_local());
     let (id, hidden) = (view.episode.id, view.hidden);
     let hider = engine.clone();
+    let streamer = engine.clone();
+    let streams = view.can_stream() && !view.is_downloaded() && !engine.library().settings().stream;
     let (engine, title) = (engine.clone(), view.episode.title.clone());
     rect()
         .horizontal()
+        .width(Size::fill())
+        .content(Content::wrap_spacing(8.))
         .spacing(8.)
+        .maybe(streams, |el| {
+            el.child(text_button("Stream", false, move || {
+                streamer.act(id, |engine, id| engine.player().send(Command::Stream(id)))
+            }))
+        })
         .map(page, |el, page| {
             el.child(text_button("Open page", false, move || {
                 system::open_url(&page)
