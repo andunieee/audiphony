@@ -9,6 +9,7 @@ use crate::{
     engine::Engine,
     feed::{Feed, FeedChapters, FeedEpisode},
     library::{Library, now},
+    screens::NARROW_HEIGHT,
     store::*,
     ui::theme,
 };
@@ -213,11 +214,13 @@ fn dragging_reorders_the_queue() {
         freya_testing::TestingRunner::new(app, Size2D::new(390., 844.), |_| {}, 1.);
     runner.sync_and_update();
     runner.sync_and_update();
-    let rows = |i: usize| (20., 64. + 57. + 114. * i as f64);
+    let height = f64::from(NARROW_HEIGHT);
+    let rows = |i: usize| (16., 64. + height * (i as f64 + 0.5));
+    let third = rows(2).1;
     let order = |picks: [usize; 4]| picks.map(|i| start[i]).to_vec();
 
     runner.press_touch_at(rows(0));
-    for y in [130., 180., 240., 300., 345.] {
+    for y in [130., 160., 190., 220., third] {
         runner.move_touch_to((25., y));
         runner.sync_and_update();
     }
@@ -225,7 +228,7 @@ fn dragging_reorders_the_queue() {
         runner.render_to_file(path);
     }
     assert_eq!(queue(), start);
-    runner.release_touch_at((25., 345.));
+    runner.release_touch_at((25., third));
     runner.sync_and_update();
     assert_eq!(queue(), order([1, 2, 0, 3]));
 

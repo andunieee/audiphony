@@ -69,10 +69,16 @@ impl Component for EpisodeScreen {
             .width(Size::fill())
             .cross_align(Alignment::center())
             .spacing(8.)
-            .child(PlayButton { id })
-            .child(QueueButton { view: view.clone() })
+            .child(PlayButton { id, size: 36. })
+            .child(QueueButton {
+                view: view.clone(),
+                size: 36.,
+            })
             .maybe(!view.is_local(), |el| {
-                el.child(DownloadButton { view: view.clone() })
+                el.child(DownloadButton {
+                    view: view.clone(),
+                    size: 36.,
+                })
             })
             .maybe(stars, |el| {
                 el.child(icon_button(

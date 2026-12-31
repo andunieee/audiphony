@@ -13,8 +13,10 @@ use crate::{
     ui::*,
 };
 
-const WIDE_HEIGHT: f32 = 76.;
-const NARROW_HEIGHT: f32 = 114.;
+const WIDE_HEIGHT: f32 = 58.;
+pub const NARROW_HEIGHT: f32 = 78.;
+const COVER: f32 = 44.;
+const BUTTON: f32 = 32.;
 /// How close to the ends of the list a dragged row makes it scroll, and by how much at most.
 const EDGE: f64 = 70.;
 const EDGE_STEP: f64 = 14.;
@@ -245,7 +247,7 @@ impl Component for EpisodeList {
 /// What a row is dragged by.
 fn handle(mut on_grab: impl FnMut(Event<PointerEventData>) + 'static) -> Rect {
     rect()
-        .width(Size::px(40.))
+        .width(Size::px(32.))
         .height(Size::fill())
         .center()
         .cursor(CursorIcon::Grab)
@@ -272,42 +274,58 @@ impl Component for EpisodeRow {
         let id = self.view.episode.id;
         let unseen = !self.view.episode.seen && self.kind != ListKind::Inbox;
         let stars = engine.library().settings().favorite_episodes;
-        let texts = rect()
-            .width(Size::flex(1.))
-            .spacing(4.)
-            .child(
-                label()
-                    .font_size(15.)
-                    .color(if self.view.episode.played {
-                        colors.dim
-                    } else {
-                        colors.text
-                    })
-                    .max_lines(if wide { 1 } else { 2 })
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .text(self.view.episode.title.clone()),
-            )
-            .child(
-                line(
-                    summary(&self.view, self.kind != ListKind::Podcast, stars),
-                    12.,
-                    colors.dim,
-                )
-                .maybe(unseen, |el| el.color(ACCENT)),
-            );
+        let title = label()
+            .font_size(14.)
+            .color(if self.view.episode.played {
+                colors.dim
+            } else {
+                colors.text
+            })
+            .max_lines(if wide { 1 } else { 2 })
+            .text_overflow(TextOverflow::Ellipsis)
+            .text(self.view.episode.title.clone());
+        let with_podcast = self.kind != ListKind::Podcast;
+        let detail = |text: String, size: f32| {
+            line(text, size, colors.dim).maybe(unseen, |el| el.color(ACCENT))
+        };
         let buttons = Buttons {
             view: self.view.clone(),
             kind: self.kind,
+        };
+        let texts = rect().width(Size::flex(1.));
+        let texts = if wide {
+            texts
+                .spacing(3.)
+                .child(title)
+                .child(detail(summary(&self.view, with_podcast, stars), 12.))
+        } else {
+            texts.child(title).child(
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .content(Content::flex())
+                    .cross_align(Alignment::center())
+                    .child(
+                        rect()
+                            .width(Size::flex(1.))
+                            .maybe_child(
+                                with_podcast.then(|| detail(self.view.podcast.clone(), 11.)),
+                            )
+                            .child(detail(summary(&self.view, false, stars), 11.)),
+                    )
+                    .child(buttons.clone()),
+            )
         };
         let row = rect()
             .horizontal()
             .width(Size::fill())
             .content(Content::flex())
             .cross_align(Alignment::center())
-            .spacing(12.)
-            .child(cover(&engine, self.view.cover.as_deref(), 52.))
-            .child(texts);
-        let outer = rect()
+            .spacing(10.)
+            .child(cover(&engine, self.view.cover.as_deref(), COVER))
+            .child(texts)
+            .maybe_child(wide.then_some(buttons));
+        rect()
             .expanded()
             .main_align(Alignment::center())
             .padding((
@@ -321,17 +339,8 @@ impl Component for EpisodeRow {
                 },
             ))
             .cursor(CursorIcon::Pointer)
-            .on_press(move |_| open(Route::Episode { id: id.0 }));
-        if wide {
-            outer.child(row.child(buttons))
-        } else {
-            outer.child(row).child(
-                rect()
-                    .width(Size::fill())
-                    .cross_align(Alignment::end())
-                    .child(buttons),
-            )
-        }
+            .on_press(move |_| open(Route::Episode { id: id.0 }))
+            .child(row)
     }
 }
 
@@ -360,7 +369,7 @@ pub fn summary(view: &EpisodeView, with_podcast: bool, stars: bool) -> String {
     parts.join(" · ")
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Buttons {
     view: EpisodeView,
     kind: ListKind,
@@ -373,7 +382,10 @@ impl Component for Buttons {
         let id = self.view.episode.id;
         let act = |glyph: Bytes, act: fn(&Engine, EpisodeId)| {
             let engine = engine.clone();
-            icon_button(glyph, colors.dim, move || act(&engine, id)).into_element()
+            round_button(glyph, BUTTON, colors.dim, Color::TRANSPARENT, move || {
+                act(&engine, id)
+            })
+            .into_element()
         };
         let mut buttons = vec![];
         match self.kind {
@@ -397,6 +409,7 @@ impl Component for Buttons {
             buttons.push(
                 QueueButton {
                     view: self.view.clone(),
+                    size: BUTTON,
                 }
                 .into_element(),
             );
@@ -405,6 +418,7 @@ impl Component for Buttons {
             buttons.push(
                 DownloadButton {
                     view: self.view.clone(),
+                    size: BUTTON,
                 }
                 .into_element(),
             );
@@ -414,11 +428,10 @@ impl Component for Buttons {
                 engine.remove_download(id)
             }));
         }
-        buttons.push(PlayButton { id }.into_element());
+        buttons.push(PlayButton { id, size: BUTTON }.into_element());
         rect()
             .horizontal()
             .cross_align(Alignment::center())
-            .spacing(2.)
             .children(buttons)
     }
 }
@@ -426,18 +439,20 @@ impl Component for Buttons {
 #[derive(PartialEq)]
 pub struct QueueButton {
     pub view: EpisodeView,
+    pub size: f32,
 }
 
 impl Component for QueueButton {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
+        let size = self.size;
         let (id, queued) = (self.view.episode.id, self.view.queued);
         let (glyph, color) = if queued {
             (lucide::list_check(), ACCENT)
         } else {
             (lucide::list_plus(), colors().dim)
         };
-        icon_button(glyph, color, move || {
+        round_button(glyph, size, color, Color::TRANSPARENT, move || {
             engine.act(id, move |engine, id| {
                 engine.change(|library| {
                     if queued {
@@ -454,11 +469,13 @@ impl Component for QueueButton {
 #[derive(PartialEq)]
 pub struct DownloadButton {
     pub view: EpisodeView,
+    pub size: f32,
 }
 
 impl Component for DownloadButton {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
+        let size = self.size;
         let colors = colors();
         let progress = use_consume::<Downloading>().0;
         let id = self.view.episode.id;
@@ -474,23 +491,33 @@ impl Component for DownloadButton {
                     .horizontal()
                     .cross_align(Alignment::center())
                     .child(line(text, 12., ACCENT))
-                    .child(icon_button(lucide::x(), ACCENT, move || {
-                        engine.remove_download(id)
-                    }))
+                    .child(round_button(
+                        lucide::x(),
+                        size,
+                        ACCENT,
+                        Color::TRANSPARENT,
+                        move || engine.remove_download(id),
+                    ))
             }
             Some(DownloadState::Done) => rect()
-                .width(Size::px(36.))
-                .height(Size::px(36.))
+                .width(Size::px(size))
+                .height(Size::px(size))
                 .center()
                 .child(icon(lucide::circle_check(), 18., ACCENT)),
-            Some(DownloadState::Failed { .. }) => {
-                icon_button(lucide::circle_alert(), colors.error, move || {
-                    engine.download(id)
-                })
-            }
-            None => icon_button(lucide::download(), colors.dim, move || {
-                engine.act(id, |engine, id| engine.download(id))
-            }),
+            Some(DownloadState::Failed { .. }) => round_button(
+                lucide::circle_alert(),
+                size,
+                colors.error,
+                Color::TRANSPARENT,
+                move || engine.download(id),
+            ),
+            None => round_button(
+                lucide::download(),
+                size,
+                colors.dim,
+                Color::TRANSPARENT,
+                move || engine.act(id, |engine, id| engine.download(id)),
+            ),
         }
     }
 }
@@ -498,11 +525,13 @@ impl Component for DownloadButton {
 #[derive(PartialEq)]
 pub struct PlayButton {
     pub id: EpisodeId,
+    pub size: f32,
 }
 
 impl Component for PlayButton {
     fn render(&self) -> impl IntoElement {
         let engine = use_engine();
+        let size = self.size;
         let (current, status) = *use_consume::<Current>().0.read();
         let id = self.id;
         let is_current = current == Some(id);
@@ -512,7 +541,7 @@ impl Component for PlayButton {
         } else {
             lucide::play()
         };
-        round_button(glyph, 36., ACCENT, ACCENT.with_a(30), move || {
+        round_button(glyph, size, ACCENT, ACCENT.with_a(30), move || {
             engine.act(id, move |engine, id| {
                 engine.player().send(if is_current {
                     Command::Toggle
