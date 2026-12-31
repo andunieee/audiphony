@@ -1,6 +1,5 @@
 use freya::prelude::*;
 
-use super::chapters::Chapters;
 use crate::{
     app::{Route, open},
     engine::Engine,
@@ -10,6 +9,8 @@ use crate::{
 };
 
 const SLEEP_MINUTES: [u64; 6] = [5, 15, 30, 45, 60, 90];
+/// Below this height the picture goes beside the rest.
+const LOW: f32 = 420.;
 
 #[derive(PartialEq)]
 pub struct PlayerScreen;
@@ -18,22 +19,37 @@ impl Component for PlayerScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
         let colors = colors();
+        let mut timing = use_state(|| false);
+        let mut area = use_state(|| (0f32, 0f32));
+        let mut space = use_state(|| (0f32, 0f32));
         let player = use_consume::<Playing>().0;
         let player = player.read();
         let Some(now) = &player.now else {
             return rect()
                 .expanded()
-                .child(header("Player", true, vec![]))
+                .child(header("Playing", true, vec![]))
                 .child(empty("Nothing is playing."));
         };
         let (episode, podcast) = (now.episode, now.podcast);
-        let own = loaded(engine.library().podcast(podcast)).is_some_and(|p| p.speed.is_some());
-        let speed = player.speed;
-        let presets = engine.library().settings().speed_presets;
-        let names: Vec<_> = presets.iter().map(|speed| fmt::speed(*speed)).collect();
-        let picked = presets.iter().position(|preset| *preset == speed);
-        let (pick, step, switch) = (engine.clone(), engine.clone(), engine.clone());
+        let (width, height) = area();
+        let beside = height < LOW && width > height;
 
+        let toggler = engine.clone();
+        let side = space().0.min(space().1).floor();
+        let picture = rect()
+            .key("picture")
+            .center()
+            .on_sized(move |e: Event<SizedEventData>| {
+                space.set_if_modified((e.area.width(), e.area.height()));
+            })
+            .maybe(side > 0., |el| {
+                el.child(
+                    rect()
+                        .cursor(CursorIcon::Pointer)
+                        .on_press(move |_| toggler.player().send(Command::Toggle))
+                        .child(cover(&engine, now.cover.as_deref(), side)),
+                )
+            });
         let title = rect()
             .width(Size::fill())
             .cross_align(Alignment::center())
@@ -49,27 +65,37 @@ impl Component for PlayerScreen {
                             .font_size(19.)
                             .font_weight(FontWeight::BOLD)
                             .text_align(TextAlign::Center)
-                            .max_lines(3)
+                            .max_lines(if beside { 2 } else { 3 })
                             .text_overflow(TextOverflow::Ellipsis)
                             .text(now.title.clone()),
                     ),
             )
             .child(
                 rect()
+                    .padding((4., 12.))
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| open(Route::Podcast { id: podcast.0 }))
                     .child(line(player.subtitle(), 15., colors.dim)),
             )
             .map(player.error.clone(), |el, error| {
-                el.child(label().font_size(14.).color(colors.error).text(error))
+                el.child(
+                    label()
+                        .width(Size::fill())
+                        .font_size(13.)
+                        .color(colors.error)
+                        .text_align(TextAlign::Center)
+                        .max_lines(2)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .text(error),
+                )
             });
         let controls = rect()
             .horizontal()
+            .width(Size::fill())
+            .max_width(Size::px(360.))
+            .main_align(Alignment::SpaceBetween)
             .cross_align(Alignment::center())
-            .spacing(14.)
-            .child(command_button(&engine, icons::stop(), 44., || {
-                Command::Stop
-            }))
+            .child(speed_button(&engine, &player))
             .child(SkipButton {
                 back: true,
                 size: 52.,
@@ -79,56 +105,66 @@ impl Component for PlayerScreen {
                 back: false,
                 size: 52.,
             })
-            .child(command_button(&engine, icons::next(), 44., || {
+            .child(command_button(&engine, icons::next(), 52., || {
                 Command::Next
             }));
-        let speeds = rect()
-            .width(Size::fill())
-            .max_width(Size::px(420.))
+        let rest = rect()
+            .key("rest")
             .cross_align(Alignment::center())
-            .spacing(14.)
-            .child(speed_stepper(speed, move |speed| {
-                step.change(|library| library.change_speed(podcast, speed))
-            }))
-            .child(chips(&names, picked, move |i: usize| {
-                switch.change(|library| library.change_speed(podcast, presets[i]))
-            }))
-            .child(segmented(
-                &["All podcasts", "This podcast"],
-                usize::from(own),
-                move |i| {
-                    pick.change(|library| {
-                        library.set_podcast_speed(podcast, (i == 1).then_some(speed))
-                    })
-                },
-            ));
+            .spacing(if beside { 10. } else { 18. })
+            .child(title)
+            .child(SeekBar)
+            .child(controls);
+        let body = rect()
+            .width(Size::fill())
+            .height(Size::flex(1.))
+            .content(Content::flex())
+            .padding((4., 20., if beside { 8. } else { 24. }, 20.))
+            .spacing(20.)
+            .on_sized(move |e: Event<SizedEventData>| {
+                area.set_if_modified((e.area.width(), e.area.height()));
+            });
+        let body = if beside {
+            body.horizontal()
+                .cross_align(Alignment::center())
+                .child(picture.width(Size::flex(1.)).height(Size::fill()))
+                .child(rest.width(Size::flex(1.6)))
+        } else {
+            body.child(picture.width(Size::fill()).height(Size::flex(1.)))
+                .child(rest.width(Size::fill()))
+        };
+        let timer = icon_button(
+            icons::clock(),
+            if player.sleep.is_some() {
+                ACCENT
+            } else {
+                colors.text
+            },
+            move || timing.set(true),
+        );
 
         rect()
             .expanded()
             .content(Content::flex())
-            .child(header("Player", true, vec![]))
+            .child(header("Playing", true, vec![timer.into_element()]))
+            .child(body)
             .child(
-                rect().width(Size::fill()).height(Size::flex(1.)).child(
-                    ScrollView::new().child(
-                        rect()
-                            .width(Size::fill())
-                            .padding((8., 20., 24., 20.))
-                            .spacing(24.)
-                            .cross_align(Alignment::center())
-                            .child(cover(&engine, now.cover.as_deref(), 240.))
-                            .child(title)
-                            .child(SeekBar)
-                            .child(controls)
-                            .child(speeds)
-                            .child(sleep_timer(&engine, player.sleep))
-                            .child(Chapters { episode }),
-                    ),
-                ),
+                Popup::new()
+                    .width(Size::px(320.))
+                    .background(colors.surface)
+                    .color(colors.text)
+                    .on_close_request(move |_| timing.set(false))
+                    .maybe(timing(), |popup| {
+                        let (title, options) = sleep_timer(&engine, player.sleep, timing);
+                        popup
+                            .child(PopupTitle::new(title))
+                            .child(PopupContent::new().child(options))
+                    }),
             )
     }
 }
 
-fn sleep_timer(engine: &Engine, sleep: Option<Sleep>) -> Rect {
+fn sleep_timer(engine: &Engine, sleep: Option<Sleep>, mut timing: State<bool>) -> (String, Rect) {
     let mut options = vec!["Off".to_owned(), "End of episode".to_owned()];
     options.extend(SLEEP_MINUTES.map(|minutes| format!("{minutes} min")));
     let (picked, title) = match sleep {
@@ -137,16 +173,13 @@ fn sleep_timer(engine: &Engine, sleep: Option<Sleep>) -> Rect {
         Some(Sleep::After(ms)) => (None, format!("Stops in {}", fmt::clock(ms))),
     };
     let engine = engine.clone();
-    rect()
-        .width(Size::fill())
-        .max_width(Size::px(420.))
-        .spacing(12.)
-        .child(line(title, 15., colors().text))
-        .child(chips(&options, picked, move |i: usize| {
-            engine.player().send(Command::Sleep(match i {
-                0 => None,
-                1 => Some(Sleep::EpisodeEnd),
-                i => Some(Sleep::After(SLEEP_MINUTES[i - 2] * 60_000)),
-            }))
-        }))
+    let options = chips(&options, picked, move |i: usize| {
+        engine.player().send(Command::Sleep(match i {
+            0 => None,
+            1 => Some(Sleep::EpisodeEnd),
+            i => Some(Sleep::After(SLEEP_MINUTES[i - 2] * 60_000)),
+        }));
+        timing.set(false);
+    });
+    (title, options)
 }

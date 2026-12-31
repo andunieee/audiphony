@@ -50,7 +50,6 @@ icons! {
     sort
     star
     star_off
-    stop
     to_end
     to_top
     trash

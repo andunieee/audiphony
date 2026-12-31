@@ -898,3 +898,94 @@ fn notes_scroll_and_skip_buttons_can_be_held() {
     assert_eq!(position(), started + 30_000);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn everything_playing_is_on_one_screen() {
+    let dir = std::env::temp_dir().join(format!("audiphony-playing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = Library::open(&dir).unwrap();
+    let source = Source::Rss {
+        url: "http://127.0.0.1:1/feed".into(),
+    };
+    let mut feed = feed("Nearby", 3);
+    for episode in &mut feed.episodes {
+        episode.audio[0].url = "http://127.0.0.1:1/audio.mp3".into();
+    }
+    let id = library.add_podcast(source, &feed, synced()).unwrap();
+    let episode = library.episodes_of(id).unwrap()[0].episode.clone();
+    library.set_current(Some(episode.id)).unwrap();
+    drop(library);
+    let engine = Engine::start(&dir).unwrap();
+    let start = |width: f32, height: f32| {
+        let ui = engine.clone();
+        let app = move || {
+            use_init_theme(|| theme(true));
+            use_app(ui.clone());
+            Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Player))
+                .into_element()
+        };
+        let size = Size2D::new(width, height);
+        let (mut runner, _) = freya_testing::TestingRunner::new(app, size, |_| {}, 1.);
+        for _ in 0..3 {
+            runner.sync_and_update();
+        }
+        runner.poll(Duration::from_millis(10), Duration::from_millis(100));
+        runner.sync_and_update();
+        if let Some(dir) = std::env::var_os("PLAYING_SHOTS") {
+            let name = format!("{width}x{height}.png");
+            runner.render_to_file(PathBuf::from(dir).join(name));
+        }
+        runner
+    };
+    let place = |runner: &freya_testing::TestingRunner, text: &str| {
+        let found = runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then(|| node.layout().area)
+        });
+        found.unwrap_or_else(|| panic!("no {text}"))
+    };
+    let tap = |runner: &mut freya_testing::TestingRunner, at: (f64, f64)| {
+        runner.press_touch_at(at);
+        runner.release_touch_at(at);
+        runner.sync_and_update();
+        runner.poll(Duration::from_millis(10), Duration::from_millis(400));
+        runner.sync_and_update();
+    };
+    let middle = |area: freya::prelude::Area| {
+        let at = area.center();
+        (f64::from(at.x), f64::from(at.y))
+    };
+    for (width, height) in [(360., 760.), (320., 480.), (740., 360.), (1100., 720.)] {
+        let runner = start(width, height);
+        for text in [episode.title.as_str(), "Nearby", "30", "1×"] {
+            let area = place(&runner, text);
+            let fits = area.max_y() <= height && area.max_x() <= width && area.min_x() >= 0.;
+            assert!(fits, "{text} at {area:?} in {width}x{height}");
+        }
+    }
+
+    let mut runner = start(360., 760.);
+    let at = middle(place(&runner, &episode.title));
+    tap(&mut runner, at);
+    place(&runner, "Mark as played");
+    let mut runner = start(360., 760.);
+    let at = middle(place(&runner, "Nearby"));
+    tap(&mut runner, at);
+    place(&runner, "3 episodes");
+
+    let mut runner = start(360., 760.);
+    let state = || engine.player().state().borrow().clone();
+    assert!(!state().running() && state().error.is_none());
+    tap(&mut runner, (180., 220.));
+    wait_for(&mut runner, |_| {
+        state().running() || state().error.is_some()
+    });
+    tap(&mut runner, (328., 32.));
+    let at = middle(place(&runner, "15 min"));
+    if let Some(dir) = std::env::var_os("PLAYING_SHOTS") {
+        runner.render_to_file(PathBuf::from(dir).join("sleep.png"));
+    }
+    tap(&mut runner, at);
+    wait_for(&mut runner, |_| state().sleep.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

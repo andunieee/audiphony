@@ -521,20 +521,13 @@ pub fn play_button(engine: &Engine, player: &PlayerState, size: f32) -> Rect {
     })
 }
 
-/// Shows the speed, and switches to the next preset.
-pub fn speed_button(engine: &Engine, player: &PlayerState) -> Rect {
+/// Shows the speed, and switches to the next preset. Holding it opens the settings.
+pub fn speed_button(engine: &Engine, player: &PlayerState) -> impl IntoElement + use<> {
     let colors = colors();
     let (speed, podcast) = (player.speed, player.now.as_ref().map(|now| now.podcast));
     let engine = engine.clone();
-    rect()
-        .width(Size::px(52.))
-        .height(Size::px(32.))
-        .corner_radius(16.)
-        .center()
-        .background(colors.raised)
-        .cursor(CursorIcon::Pointer)
-        .on_press(move |e: Event<PressEventData>| {
-            e.stop_propagation();
+    Adjustable {
+        on_press: EventHandler::new(move |_| {
             let Some(podcast) = podcast else { return };
             engine.change(|library| {
                 let presets = library.settings().speed_presets;
@@ -544,8 +537,16 @@ pub fn speed_button(engine: &Engine, player: &PlayerState) -> Rect {
                     None => Ok(()),
                 }
             })
-        })
-        .child(line(fmt::speed(speed), 13., colors.text).font_weight(FontWeight::BOLD))
+        }),
+        child: rect()
+            .width(Size::px(52.))
+            .height(Size::px(32.))
+            .corner_radius(16.)
+            .center()
+            .background(colors.raised)
+            .child(line(fmt::speed(speed), 13., colors.text).font_weight(FontWeight::BOLD))
+            .into_element(),
+    }
 }
 
 /// A button that sends `command` to the player.
@@ -579,14 +580,40 @@ impl Component for SkipButton {
         } else {
             (icons::skip_ahead(), settings.forward_secs)
         };
+        Adjustable {
+            on_press: EventHandler::new(move |_| {
+                engine.player().send(if back {
+                    Command::Back
+                } else {
+                    Command::Forward
+                })
+            }),
+            child: rect()
+                .width(Size::px(size))
+                .height(Size::px(size))
+                .center()
+                .spacing(2.)
+                .child(icon(glyph, size * 0.48, colors.text))
+                .child(line(secs.to_string(), 10., colors.dim))
+                .into_element(),
+        }
+    }
+}
+
+/// A button that opens the settings when held.
+#[derive(PartialEq)]
+struct Adjustable {
+    on_press: EventHandler<()>,
+    child: Element,
+}
+
+impl Component for Adjustable {
+    fn render(&self) -> impl IntoElement {
+        let on_press = self.on_press.clone();
         let mut holds = use_state(|| 0u32);
         let mut holding = use_state(|| false);
         let mut held = use_state(|| false);
         rect()
-            .width(Size::px(size))
-            .height(Size::px(size))
-            .center()
-            .spacing(2.)
             .cursor(CursorIcon::Pointer)
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 held.set(false);
@@ -609,17 +636,11 @@ impl Component for SkipButton {
             .on_capture_global_pointer_up(move |_| holding.set_if_modified(false))
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
-                if *held.peek() {
-                    return;
+                if !*held.peek() {
+                    on_press.call(());
                 }
-                engine.player().send(if back {
-                    Command::Back
-                } else {
-                    Command::Forward
-                })
             })
-            .child(icon(glyph, size * 0.48, colors.text))
-            .child(line(secs.to_string(), 10., colors.dim))
+            .child(self.child.clone())
     }
 }
 
