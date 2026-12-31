@@ -761,14 +761,24 @@ impl Component for Buttons {
                 DownloadButton {
                     view: self.view.clone(),
                     size: BUTTON,
+                    labeled: false,
                 }
                 .into_element(),
             );
         }
-        if self.kind == ListKind::Downloads {
+        let failed = (self.view.download.as_ref())
+            .is_some_and(|d| matches!(d.state, DownloadState::Failed { .. }));
+        if self.kind == ListKind::Downloads && failed {
             buttons.push(act(icons::trash(), |engine, id| engine.remove_download(id)));
         }
-        buttons.push(PlayButton { id, size: BUTTON }.into_element());
+        buttons.push(
+            PlayButton {
+                view: self.view.clone(),
+                size: BUTTON,
+                labeled: false,
+            }
+            .into_element(),
+        );
         rect()
             .horizontal()
             .cross_align(Alignment::center())
@@ -806,10 +816,12 @@ impl Component for QueueButton {
     }
 }
 
+/// Downloads an episode, or deletes the file.
 #[derive(PartialEq)]
 pub struct DownloadButton {
     pub view: EpisodeView,
     pub size: f32,
+    pub labeled: bool,
 }
 
 impl Component for DownloadButton {
@@ -851,11 +863,16 @@ impl Component for DownloadButton {
                         move || engine.remove_download(id),
                     ))
             }
-            Some(DownloadState::Done) => rect()
-                .width(Size::px(size))
-                .height(Size::px(size))
-                .center()
-                .child(icon(icons::done(), 18., accent())),
+            Some(DownloadState::Done) if self.labeled => {
+                text_button("Delete", false, move || engine.remove_download(id))
+            }
+            Some(DownloadState::Done) => round_button(
+                icons::trash(),
+                size,
+                colors.dim,
+                Color::TRANSPARENT,
+                move || engine.remove_download(id),
+            ),
             Some(DownloadState::Failed { .. }) => round_button(
                 icons::warning(),
                 size,
@@ -863,6 +880,7 @@ impl Component for DownloadButton {
                 Color::TRANSPARENT,
                 download,
             ),
+            None if self.labeled => text_button("Download", false, download),
             None => round_button(
                 icons::download(),
                 size,
@@ -874,10 +892,12 @@ impl Component for DownloadButton {
     }
 }
 
+/// Plays an episode from its file, or streams it if there is none.
 #[derive(PartialEq)]
 pub struct PlayButton {
-    pub id: EpisodeId,
+    pub view: EpisodeView,
     pub size: f32,
+    pub labeled: bool,
 }
 
 impl Component for PlayButton {
@@ -885,15 +905,20 @@ impl Component for PlayButton {
         let engine = use_engine();
         let size = self.size;
         let (current, status) = *use_consume::<Current>().0.read();
-        let id = self.id;
+        let id = self.view.episode.id;
         let is_current = current == Some(id);
         let running = is_current && matches!(status, Status::Playing | Status::Loading);
-        let glyph = if running {
-            icons::pause()
+        if self.view.needs_download() && !running {
+            return rect();
+        }
+        let (glyph, text) = if running {
+            (icons::pause(), "Pause")
+        } else if self.view.is_local() || self.view.is_downloaded() {
+            (icons::play(), "Play")
         } else {
-            icons::play()
+            (icons::stream(), "Stream")
         };
-        round_button(glyph, size, accent(), accent().with_a(30), move || {
+        let press = move || {
             engine.act(id, move |engine, id| {
                 engine.player().send(if is_current {
                     Command::Toggle
@@ -901,6 +926,11 @@ impl Component for PlayButton {
                     Command::Play(id)
                 })
             })
-        })
+        };
+        if self.labeled {
+            text_button(text, true, press)
+        } else {
+            round_button(glyph, size, accent(), accent().with_a(30), press)
+        }
     }
 }

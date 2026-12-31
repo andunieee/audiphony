@@ -113,4 +113,5 @@ can have. Android shows the one of the chosen color, each being a launcher entry
 [AGPL-3.0-or-later](LICENSE)
 
 The icons in `assets/icons` are from [Solar](https://www.figma.com/community/file/1166831539721848736) by 480 Design, under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the one for skipping back is mirrored.
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the one for skipping back is mirrored, and the one for
+streaming is made from the one for playing.

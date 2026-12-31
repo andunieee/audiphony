@@ -50,6 +50,7 @@ icons! {
     sort
     star
     star_off
+    stream
     to_end
     to_top
     trash

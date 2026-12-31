@@ -64,22 +64,27 @@ impl Component for EpisodeScreen {
         let favorite = view.episode.favorite;
         let star = engine.clone();
         let mark = engine.clone();
-        let remove = engine.clone();
         let buttons = rect()
             .horizontal()
             .width(Size::fill())
+            .content(Content::wrap_spacing(8.))
             .cross_align(Alignment::center())
             .spacing(8.)
-            .child(PlayButton { id, size: 36. })
-            .child(QueueButton {
+            .child(PlayButton {
                 view: view.clone(),
                 size: 36.,
+                labeled: true,
             })
             .maybe(!view.is_local(), |el| {
                 el.child(DownloadButton {
                     view: view.clone(),
                     size: 36.,
+                    labeled: true,
                 })
+            })
+            .child(QueueButton {
+                view: view.clone(),
+                size: 36.,
             })
             .maybe(stars, |el| {
                 el.child(icon_button(
@@ -114,21 +119,14 @@ impl Component for EpisodeScreen {
             buttons.into_element(),
         ];
         content.push(links(&engine, &view).into_element());
-        match download {
-            Some(DownloadState::Done) => content.push(
-                text_button("Delete the download", false, move || {
-                    remove.remove_download(id)
-                })
-                .into_element(),
-            ),
-            Some(DownloadState::Failed { reason }) => content.push(
+        if let Some(DownloadState::Failed { reason }) = download {
+            content.push(
                 label()
                     .font_size(13.)
                     .color(colors.error)
                     .text(format!("The download failed: {reason}"))
                     .into_element(),
-            ),
-            _ => {}
+            );
         }
         content.push(Chapters { episode: id }.into_element());
         if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
