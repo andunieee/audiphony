@@ -161,6 +161,20 @@ pub fn open_document(address: &str) -> Option<std::fs::File> {
     Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(descriptor) })
 }
 
+/// The icon to have on the home screen once the app is left.
+pub fn set_icon(name: &str) {
+    with_app(|env, app| {
+        let name = env.new_string(name)?;
+        env.call_method(
+            app,
+            jni_str!("setIcon"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[(&name).into()],
+        )?;
+        Ok(())
+    });
+}
+
 pub fn on_wifi() -> bool {
     with_app(|env, app| {
         env.call_method(app, jni_str!("onWifi"), jni_sig!("()Z"), &[])?

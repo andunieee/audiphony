@@ -84,7 +84,7 @@ impl Component for FindBar {
         let is_open = folding.is_none_or(|folding| folding());
         let folder = folding.map(|mut folding| {
             let color = if is_open || is_narrowed || sort > 0 {
-                ACCENT
+                accent()
             } else {
                 colors().text
             };
@@ -120,8 +120,8 @@ impl Component for FindBar {
                     .spacing(8.)
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| on_sort.call(next))
-                    .child(icon(icons::sort(), 16., ACCENT))
-                    .child(line(order, 13., ACCENT))
+                    .child(icon(icons::sort(), 16., accent()))
+                    .child(line(order, 13., accent()))
             }))
     }
 }

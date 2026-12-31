@@ -7,10 +7,9 @@ use crate::{
     engine::{Engine, Progress},
     fmt, icons,
     player::{Command, PlayerState, Status},
+    state::Accent,
     store::EpisodeId,
 };
-
-pub const ACCENT: Color = Color::from_rgb(240, 128, 60);
 
 pub const SPEED_MIN: u16 = 50;
 pub const SPEED_MAX: u16 = 300;
@@ -54,15 +53,34 @@ pub fn theme(dark: bool) -> Theme {
     for (role, color) in colors {
         theme.set_var(role.key(), color);
     }
+    tint(&mut theme, Accent::default());
+    theme
+}
+
+pub const ACCENTS: [(Accent, &str, Color); 6] = [
+    (Accent::Orange, "Orange", Color::from_rgb(240, 128, 60)),
+    (Accent::Pink, "Pink", Color::from_rgb(226, 92, 146)),
+    (Accent::Purple, "Purple", Color::from_rgb(148, 110, 232)),
+    (Accent::Blue, "Blue", Color::from_rgb(72, 136, 236)),
+    (Accent::Teal, "Teal", Color::from_rgb(28, 160, 164)),
+    (Accent::Green, "Green", Color::from_rgb(64, 162, 98)),
+];
+
+pub fn tint(theme: &mut Theme, accent: Accent) {
+    let found = ACCENTS.iter().find(|(other, ..)| *other == accent);
+    let color = found.unwrap_or(&ACCENTS[0]).2;
     for role in [
         ColorRole::Primary,
         ColorRole::Focus,
         ColorRole::BorderFocus,
         ColorRole::TextHighlight,
     ] {
-        theme.set_var(role.key(), ACCENT);
+        theme.set_var(role.key(), color);
     }
-    theme
+}
+
+pub fn accent() -> Color {
+    get_theme_or_default().read().color(ColorRole::Primary)
 }
 
 pub fn colors() -> Colors {
@@ -175,7 +193,7 @@ pub fn text_button(
         .padding((9., 16.))
         .corner_radius(18.)
         .center()
-        .background(if primary { ACCENT } else { colors.raised })
+        .background(if primary { accent() } else { colors.raised })
         .cursor(CursorIcon::Pointer)
         .on_press(move |e: Event<PressEventData>| {
             e.stop_propagation();
@@ -225,8 +243,20 @@ pub fn cover(engine: &Engine, url: Option<&str>, size: f32) -> Element {
 }
 
 pub fn logo(size: f32) -> ImageViewer {
-    const LOGO: &[u8] = include_bytes!("../packaging/icons/128.png");
-    ImageViewer::new(("logo", LOGO))
+    const LOGOS: [&[u8]; ACCENTS.len()] = [
+        include_bytes!("../packaging/icons/128.png"),
+        include_bytes!("../assets/logos/pink.png"),
+        include_bytes!("../assets/logos/purple.png"),
+        include_bytes!("../assets/logos/blue.png"),
+        include_bytes!("../assets/logos/teal.png"),
+        include_bytes!("../assets/logos/green.png"),
+    ];
+    let color = accent();
+    let found = ACCENTS.iter().zip(LOGOS).find(|((.., c), _)| *c == color);
+    let (name, image) = found.map_or((ACCENTS[0].1, LOGOS[0]), |((_, name, _), logo)| {
+        (*name, logo)
+    });
+    ImageViewer::new((name, image))
         .width(Size::px(size))
         .height(Size::px(size))
 }
@@ -343,7 +373,7 @@ pub fn tabs(names: &[&str], picked: usize, on_pick: impl Into<EventHandler<usize
         .children(names.iter().enumerate().map(|(i, name)| {
             let on_pick = on_pick.clone();
             let (text, under) = if i == picked {
-                (colors.text, ACCENT)
+                (colors.text, accent())
             } else {
                 (colors.dim, Color::TRANSPARENT)
             };
@@ -380,7 +410,7 @@ pub fn chip(text: &str, selected: bool, mut on_press: impl FnMut() + 'static) ->
         .min_width(Size::px(28. + 7.5 * text.chars().count() as f32))
         .center()
         .corner_radius(16.)
-        .background(if selected { ACCENT } else { colors.raised })
+        .background(if selected { accent() } else { colors.raised })
         .cursor(CursorIcon::Pointer)
         .on_press(move |_| on_press())
         .child(line(
@@ -422,7 +452,7 @@ pub fn toggle(on: bool, on_change: impl Fn(bool) + 'static) -> Rect {
         } else {
             Alignment::start()
         })
-        .background(if on { ACCENT } else { colors.raised })
+        .background(if on { accent() } else { colors.raised })
         .cursor(CursorIcon::Pointer)
         .on_press(move |_| on_change(!on))
         .child(
@@ -516,7 +546,7 @@ pub fn play_button(engine: &Engine, player: &PlayerState, size: f32) -> Rect {
         icons::play()
     };
     let engine = engine.clone();
-    round_button(glyph, size, Color::WHITE, ACCENT, move || {
+    round_button(glyph, size, Color::WHITE, accent(), move || {
         engine.player().send(Command::Toggle)
     })
 }

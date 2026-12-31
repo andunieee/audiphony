@@ -1,6 +1,8 @@
 package dev.audiphony.app
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -13,6 +15,10 @@ import android.util.Log
 import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
 import java.util.concurrent.TimeUnit
+
+/** The launcher entries of the manifest. The orange one has the name the only one once had, for icons to stay. */
+private val ICONS = mapOf("Orange" to "MainActivity") +
+    listOf("Pink", "Purple", "Blue", "Teal", "Green").associateWith { "${it}Icon" }
 
 private const val UPDATED_AT = "ytDlpUpdatedAt"
 
@@ -45,6 +51,34 @@ class App : Application() {
     /** Called from Rust. */
     fun onWifi(): Boolean =
         connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.let(::isWifi) ?: false
+
+    @Volatile
+    private var icon: String? = null
+
+    /** Called from Rust. */
+    fun setIcon(name: String) {
+        icon = name
+    }
+
+    /** Not while the app is seen, as that closes it on some phones. */
+    fun applyIcon() {
+        val wanted = icon.takeIf { it in ICONS } ?: return
+        for (name in listOf(wanted) + (ICONS.keys - wanted)) {
+            val entry = ComponentName(this, "dev.audiphony.app.${ICONS[name]}")
+            val isOn = when (packageManager.getComponentEnabledSetting(entry)) {
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> name == "Orange"
+                else -> packageManager.getComponentEnabledSetting(entry) ==
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            }
+            if (isOn == (name == wanted)) continue
+            val state = if (isOn) {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            }
+            packageManager.setComponentEnabledSetting(entry, state, PackageManager.DONT_KILL_APP)
+        }
+    }
 
     fun playerLoad(
         ticket: Long,

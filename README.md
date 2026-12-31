@@ -20,6 +20,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - On Android, downloads asked for without Wi-Fi can wait for it
 - Inbox, queue that you reorder by dragging, and every episode in tabs: downloads, history, started, played
 - Hold a skip button to choose how far it skips
+- Six colors to choose from, for the app and its icon on Android
 - Pull the inbox or a podcast down to check for new episodes
 - Favorite podcasts come first, and episodes can be favorites too if you turn that on
 - Import everything from AntennaPod
@@ -84,7 +85,8 @@ is pushed; the tag is the version. The `.apk` is signed with the secrets `ANDROI
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. With those and `ZAPSTORE_OWNER_NSEC`, releases also go to
 [Zapstore](https://zapstore.dev), listed as `zapstore.yaml` says.
 
-The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from it.
+The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from it, and those of the other colors the app
+can have. Android shows the one of the chosen color, each being a launcher entry in the manifest.
 
 ## Code
 

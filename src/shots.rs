@@ -13,7 +13,7 @@ use crate::{
     screens::NARROW_HEIGHT,
     state::{Swipe, SwipeAction},
     store::*,
-    ui::theme,
+    ui::{ACCENTS, theme},
 };
 
 const SIZES: [(&str, f32, f32); 2] = [("phone", 360., 760.), ("desktop", 1100., 720.)];
@@ -987,5 +987,48 @@ fn everything_playing_is_on_one_screen() {
     }
     tap(&mut runner, at);
     wait_for(&mut runner, |_| state().sleep.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_color_can_be_changed() {
+    let dir = std::env::temp_dir().join(format!("audiphony-color-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let ui = engine.clone();
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Color::TRANSPARENT));
+    let telling = shown.clone();
+    let app = move || {
+        let theme = use_init_theme(|| theme(true));
+        *telling.lock().unwrap() = theme.read().color(ColorRole::Primary);
+        use_app(ui.clone());
+        Router::<Route>::new(|| RouterConfig::default().with_initial_path(Route::Settings))
+            .into_element()
+    };
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(360., 2000.), |_| {}, 1.);
+    let wait = |runner: &mut freya_testing::TestingRunner| {
+        runner.poll(Duration::from_millis(10), Duration::from_millis(150));
+        runner.sync_and_update();
+    };
+    wait(&mut runner);
+    let title = runner.find(|node, element| {
+        let label = Label::try_downcast(element)?;
+        (label.text == "Color").then(|| node.layout().area)
+    });
+    let title = title.unwrap();
+    for (i, (accent, name, color)) in ACCENTS.into_iter().enumerate().rev() {
+        let place = (55. + 46. * i as f64, f64::from(title.max_y()) + 40.);
+        runner.press_touch_at(place);
+        runner.release_touch_at(place);
+        wait_for(&mut runner, |_| *shown.lock().unwrap() == color);
+        assert_eq!(engine.library().settings().accent, accent);
+        wait(&mut runner);
+        if let Some(dir) = std::env::var_os("COLOR_SHOTS") {
+            runner.render_to_file(PathBuf::from(dir).join(format!("{name}.png")));
+        }
+    }
+    drop(engine);
     let _ = std::fs::remove_dir_all(dir);
 }

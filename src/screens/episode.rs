@@ -84,7 +84,7 @@ impl Component for EpisodeScreen {
             .maybe(stars, |el| {
                 el.child(icon_button(
                     icons::star(),
-                    if favorite { ACCENT } else { colors.dim },
+                    if favorite { accent() } else { colors.dim },
                     move || {
                         star.act(id, move |engine, id| {
                             engine.change(|library| {
@@ -163,7 +163,7 @@ fn shown_notes(engine: &Engine, view: &EpisodeView, notes: &str) -> Prose {
                     e.stop_propagation();
                     play_from(&engine, id, ms);
                 })
-                .child(line(piece, 15., ACCENT))
+                .child(line(piece, 15., accent()))
                 .into_element(),
         )
     });

@@ -61,7 +61,7 @@ class RefreshJob : JobService() {
         val open = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+            Intent(this, AppActivity::class.java).setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER),
             PendingIntent.FLAG_IMMUTABLE,
         )

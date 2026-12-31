@@ -30,6 +30,7 @@ pub struct Settings {
     /// Whether episodes can be favorites.
     pub favorite_episodes: bool,
     pub swipes: Swipes,
+    pub accent: Accent,
 }
 
 impl Default for Settings {
@@ -46,8 +47,22 @@ impl Default for Settings {
             notify: true,
             favorite_episodes: false,
             swipes: Swipes::default(),
+            accent: Accent::default(),
         }
     }
+}
+
+/// The color of the app. Android has an icon for each, by these names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Accent {
+    Pink,
+    Purple,
+    Blue,
+    Teal,
+    Green,
+    #[default]
+    #[serde(other)]
+    Orange,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

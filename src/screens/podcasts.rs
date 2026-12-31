@@ -141,7 +141,7 @@ impl Component for PodcastRow {
                     rect()
                         .padding((4., 9.))
                         .corner_radius(12.)
-                        .background(ACCENT)
+                        .background(accent())
                         .child(line(self.view.unseen.to_string(), 12., Color::WHITE)),
                 )
             })

@@ -1,6 +1,7 @@
 package dev.audiphony.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.NativeActivity
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -29,7 +30,23 @@ private const val PICK_FOLDER = 3
 private const val PICK_COPY = 4
 private const val MAX_FILE_BYTES = 16 * 1024 * 1024
 
-class MainActivity : NativeActivity() {
+/** The activity in the manifest, where `MainActivity` is the name of a launcher entry. */
+class AppActivity : MainActivity()
+
+/** What the icons open. If they opened the app itself, one of another color would open a second one, which hangs. */
+class IconActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startActivity(
+            Intent(this, AppActivity::class.java).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        finish()
+    }
+}
+
+open class MainActivity : NativeActivity() {
     companion object {
         @Volatile
         var visible = false
@@ -149,6 +166,7 @@ class MainActivity : NativeActivity() {
 
     override fun onStop() {
         super.onStop()
+        (application as App).applyIcon()
         nativeForgetNews()
         visible = false
     }

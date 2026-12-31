@@ -364,7 +364,7 @@ impl Component for PickedBar {
                             .padding((9., 10.))
                             .cursor(CursorIcon::Pointer)
                             .on_press(move |_| picking.set(below.clone()))
-                            .child(line("All below", 14., ACCENT)),
+                            .child(line("All below", 14., accent())),
                     )
                     .child(button(
                         if queued {
@@ -447,7 +447,7 @@ impl Component for EpisodeRow {
         let title = label()
             .font_size(14.)
             .color(if self.kind == ListKind::Queue && *is_current.read() {
-                ACCENT
+                accent()
             } else if self.view.episode.played {
                 colors.dim
             } else {
@@ -458,7 +458,7 @@ impl Component for EpisodeRow {
             .text(self.view.episode.title.clone());
         let with_podcast = self.kind != ListKind::Podcast;
         let detail = |text: String, size: f32| {
-            line(text, size, colors.dim).maybe(unseen, |el| el.color(ACCENT))
+            line(text, size, colors.dim).maybe(unseen, |el| el.color(accent()))
         };
         let buttons = Buttons {
             view: self.view.clone(),
@@ -469,7 +469,7 @@ impl Component for EpisodeRow {
             None => buttons.clone().into_element(),
             Some(picked) => {
                 let (glyph, color) = if picked {
-                    (icons::done(), ACCENT)
+                    (icons::done(), accent())
                 } else {
                     (icons::circle(), colors.dim)
                 };
@@ -515,7 +515,7 @@ impl Component for EpisodeRow {
             let (glyph, text) = if by > 0. { right } else { left }?;
             let is_enough = by.abs() >= ENOUGH;
             let (background, color) = if is_enough {
-                (ACCENT, Color::WHITE)
+                (accent(), Color::WHITE)
             } else {
                 (colors.raised, colors.text)
             };
@@ -630,7 +630,9 @@ impl Component for EpisodeRow {
             ))
             .cursor(CursorIcon::Pointer)
             .maybe(by.is_some(), |el| el.background(colors.background))
-            .maybe(picked == Some(true), |el| el.background(ACCENT.with_a(24)))
+            .maybe(picked == Some(true), |el| {
+                el.background(accent().with_a(24))
+            })
             .on_pointer_down(on_down)
             .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
                 let from = *holding.peek();
@@ -786,7 +788,7 @@ impl Component for QueueButton {
         let size = self.size;
         let (id, queued) = (self.view.episode.id, self.view.queued);
         let (glyph, color) = if queued {
-            (icons::queued(), ACCENT)
+            (icons::queued(), accent())
         } else {
             (icons::enqueue(), colors().dim)
         };
@@ -827,7 +829,7 @@ impl Component for DownloadButton {
             Some(DownloadState::Waiting) => round_button(
                 icons::clock(),
                 size,
-                ACCENT,
+                accent(),
                 Color::TRANSPARENT,
                 move || asking.set(vec![id]),
             ),
@@ -840,11 +842,11 @@ impl Component for DownloadButton {
                 rect()
                     .horizontal()
                     .cross_align(Alignment::center())
-                    .child(line(text, 12., ACCENT))
+                    .child(line(text, 12., accent()))
                     .child(round_button(
                         icons::close(),
                         size,
-                        ACCENT,
+                        accent(),
                         Color::TRANSPARENT,
                         move || engine.remove_download(id),
                     ))
@@ -853,7 +855,7 @@ impl Component for DownloadButton {
                 .width(Size::px(size))
                 .height(Size::px(size))
                 .center()
-                .child(icon(icons::done(), 18., ACCENT)),
+                .child(icon(icons::done(), 18., accent())),
             Some(DownloadState::Failed { .. }) => round_button(
                 icons::warning(),
                 size,
@@ -891,7 +893,7 @@ impl Component for PlayButton {
         } else {
             icons::play()
         };
-        round_button(glyph, size, ACCENT, ACCENT.with_a(30), move || {
+        round_button(glyph, size, accent(), accent().with_a(30), move || {
             engine.act(id, move |engine, id| {
                 engine.player().send(if is_current {
                     Command::Toggle

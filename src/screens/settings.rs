@@ -3,8 +3,8 @@ use freya::prelude::*;
 use crate::{
     app::{Route, open},
     engine::Engine,
-    fmt,
-    state::Settings,
+    fmt, icons,
+    state::{Accent, Settings},
     system,
     ui::*,
 };
@@ -99,6 +99,7 @@ impl Component for SettingsScreen {
             )
             .into_element(),
         ];
+        content.push(colors_choice(&engine, settings.accent).into_element());
         content.push(
             setting(
                 "Swiping episodes",
@@ -176,6 +177,33 @@ impl Component for SpeedPresets {
                 })),
         )
     }
+}
+
+fn colors_choice(engine: &Engine, picked: Accent) -> Rect {
+    let pick = set(engine, |s, accent| s.accent = accent);
+    let detail = if cfg!(target_os = "android") {
+        "The icon on the home screen changes too, once you leave the app"
+    } else {
+        ""
+    };
+    let swatches = ACCENTS.into_iter().map(|(accent, name, color)| {
+        let pick = pick.clone();
+        rect()
+            .key(name)
+            .width(Size::px(38.))
+            .height(Size::px(38.))
+            .corner_radius(19.)
+            .center()
+            .background(color)
+            .a11y_alt(name)
+            .cursor(CursorIcon::Pointer)
+            .on_press(move |_| pick(accent))
+            .maybe(accent == picked, |el| {
+                el.child(icon(icons::check(), 22., Color::WHITE))
+            })
+            .into_element()
+    });
+    choice("Color", detail, &[], None, |_: usize| {}).child(wrapped(swatches.collect()))
 }
 
 fn set<T: 'static>(

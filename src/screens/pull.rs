@@ -49,7 +49,7 @@ impl Component for Pull {
                 .child(CircularLoader::new().size(22.))
         } else {
             let (text, color) = if by >= ENOUGH {
-                ("Release to check for new episodes", ACCENT)
+                ("Release to check for new episodes", accent())
             } else {
                 ("Pull to check for new episodes", colors.dim)
             };

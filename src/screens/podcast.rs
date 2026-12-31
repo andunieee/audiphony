@@ -93,7 +93,11 @@ impl Component for PodcastScreen {
                         colors.dim,
                     ))
                     .maybe(archived && !partial, |el| {
-                        el.child(line("Archived, not checked for new episodes", 13., ACCENT))
+                        el.child(line(
+                            "Archived, not checked for new episodes",
+                            13.,
+                            accent(),
+                        ))
                     })
                     .maybe(partial, |el| {
                         el.child(line("Getting its other episodes…", 13., colors.dim))
@@ -133,12 +137,12 @@ impl Component for PodcastScreen {
         let star = engine.clone();
         let favorite_button = icon_button(
             icons::star(),
-            if favorite { ACCENT } else { colors.text },
+            if favorite { accent() } else { colors.text },
             move || star.change(|library| library.change_podcast(id, |p| p.favorite = !favorite)),
         );
         let find_button = icon_button(
             icons::search(),
-            if finding() { ACCENT } else { colors.text },
+            if finding() { accent() } else { colors.text },
             move || {
                 finding.toggle();
                 query.set(String::new());

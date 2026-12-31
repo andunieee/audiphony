@@ -55,10 +55,21 @@ fn use_dark() -> bool {
 
 pub fn app(engine: Result<Engine, String>) -> Element {
     let dark = use_dark();
-    let mut shown_theme = use_init_theme(|| theme(dark));
+    let tinted = {
+        let engine = engine.clone();
+        move |dark| {
+            let mut theme = theme(dark);
+            if let Ok(engine) = &engine {
+                tint(&mut theme, engine.library().settings().accent);
+            }
+            theme
+        }
+    };
+    let mut shown_theme = use_init_theme(|| tinted(dark));
     use_side_effect_with_deps(&dark, move |dark| {
-        if shown_theme.peek().name != theme(*dark).name {
-            shown_theme.set(theme(*dark));
+        let theme = tinted(*dark);
+        if shown_theme.peek().name != theme.name {
+            shown_theme.set(theme);
         }
     });
     match engine {
@@ -266,6 +277,7 @@ impl Component for Shell {
             .theme_background()
             .theme_color()
             .padding((insets.top, insets.right, insets.bottom, insets.left))
+            .child(Tint)
             .child(DownloadDialog)
             .on_sized(move |e: Event<SizedEventData>| {
                 wide_state.set_if_modified(e.area.width() >= SIDEBAR_FROM)
@@ -317,7 +329,7 @@ impl Component for Shell {
 fn sidebar(route: &Route, colors: &Colors) -> Rect {
     let row = |to: Route, text: &'static str, glyph: fn() -> Bytes| {
         let active = route.tab().as_ref() == Some(&to) || *route == to;
-        let color = if active { ACCENT } else { colors.dim };
+        let color = if active { accent() } else { colors.dim };
         rect()
             .key(text)
             .horizontal()
@@ -326,7 +338,7 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
             .spacing(12.)
             .cross_align(Alignment::center())
             .corner_radius(12.)
-            .maybe(active, |el| el.background(ACCENT.with_a(30)))
+            .maybe(active, |el| el.background(accent().with_a(30)))
             .cursor(CursorIcon::Pointer)
             .on_press(move |_| go(to.clone()))
             .child(icon(glyph(), 20., color))
@@ -372,7 +384,7 @@ fn dock(route: &Route, colors: &Colors) -> Rect {
         .background(colors.surface)
         .children(TABS.into_iter().map(|(to, text, glyph)| {
             let color = if tab.as_ref() == Some(&to) {
-                ACCENT
+                accent()
             } else {
                 colors.dim
             };
@@ -441,7 +453,7 @@ impl Component for MiniPlayer {
                         rect()
                             .width(Size::percent(done.clamp(0., 1.) * 100.))
                             .height(Size::px(2.))
-                            .background(ACCENT),
+                            .background(accent()),
                     ),
             )
             .child(
@@ -494,6 +506,23 @@ impl Component for PlayerBar {
             }))
             .child(speed_button(&engine, &player))
             .child(rect().width(Size::flex(1.2)).child(SeekBar))
+    }
+}
+
+/// Keeps the colors, and the icon on Android, as the settings say.
+#[derive(PartialEq)]
+struct Tint;
+
+impl Component for Tint {
+    fn render(&self) -> impl IntoElement {
+        let accent = use_library().library().settings().accent;
+        let mut theme = use_theme();
+        use_side_effect_with_deps(&accent, move |accent| {
+            tint(&mut theme.write(), *accent);
+            #[cfg(target_os = "android")]
+            crate::android::set_icon(&format!("{accent:?}"));
+        });
+        rect()
     }
 }
 

@@ -9,8 +9,28 @@ for s in 16 24 32 48 64 128 256 512; do resvg -w $s -h $s assets/logo.svg "$out/
 # The adaptive icon shows the middle 72 of its 108 dp.
 foreground=android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png
 mkdir -p "$(dirname "$foreground")"
-sed '/id="background"/d; s/viewBox="0 0 100 100"/viewBox="-25 -25 150 150"/' assets/logo.svg |
-    resvg -w 432 -h 432 - "$foreground"
+foreground() { sed '/id="background"/d; s/viewBox="0 0 100 100"/viewBox="-25 -25 150 150"/' | resvg -w 432 -h 432 - "$1"; }
+foreground <assets/logo.svg "$foreground"
+
+# The same in the other colors of the app: hue, saturation and lightness.
+res=android/app/src/main/res
+mkdir -p assets/logos
+while read -r name turn; do
+    logo=$(python3 packaging/recolor.py $turn)
+    resvg -w 128 -h 128 - "assets/logos/$name.png" <<<"$logo"
+    foreground <<<"$logo" "${foreground%.png}_$name.png"
+    read -r start end < <(grep 'id="back"' <<<"$logo" | grep -o '#[0-9A-F]*' | grep -E '.{7}' | xargs)
+    sed "s/#FFB057/$start/; s/#DE4A1E/$end/" "$res/drawable/ic_launcher_background.xml" \
+        >"$res/drawable/ic_launcher_background_$name.xml"
+    sed -E "s/ic_launcher_(back|fore)ground/&_$name/" "$res/mipmap-anydpi-v26/ic_launcher.xml" \
+        >"$res/mipmap-anydpi-v26/ic_launcher_$name.xml"
+done <<'COLORS'
+pink 335 .85 1
+purple 262 .8 1.02
+blue 215 .85 .97
+teal 182 .8 .85
+green 140 .62 .85
+COLORS
 
 magick "$out"/{16,24,32,48,64,128,256}.png packaging/windows/audiphony.ico
 

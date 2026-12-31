@@ -136,7 +136,7 @@ impl Component for PlayerScreen {
         let timer = icon_button(
             icons::clock(),
             if player.sleep.is_some() {
-                ACCENT
+                accent()
             } else {
                 colors.text
             },

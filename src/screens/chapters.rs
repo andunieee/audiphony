@@ -58,7 +58,7 @@ impl Component for Chapters {
             .children(chapters.into_iter().enumerate().map(|(i, chapter)| {
                 let engine = engine.clone();
                 let color = if playing == Some(i) {
-                    ACCENT
+                    accent()
                 } else {
                     colors.text
                 };

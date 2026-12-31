@@ -185,7 +185,7 @@ impl Component for FoundRow {
         let mark = if busy() {
             CircularLoader::new().size(20.).into_element()
         } else if have.is_some() {
-            icon(icons::done(), 22., ACCENT).into_element()
+            icon(icons::done(), 22., accent()).into_element()
         } else {
             icon_button(icons::add_circle(), colors.text, move || {
                 busy.set(true);
