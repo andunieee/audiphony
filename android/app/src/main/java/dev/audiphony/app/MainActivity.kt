@@ -29,7 +29,6 @@ private const val PICK_FOLDER = 3
 private const val PICK_COPY = 4
 private const val MAX_FILE_BYTES = 16 * 1024 * 1024
 
-/** The `player*` methods and [leave] are called from Rust. */
 class MainActivity : NativeActivity() {
     companion object {
         @Volatile
@@ -50,6 +49,8 @@ class MainActivity : NativeActivity() {
     private external fun nativeSetDark(dark: Boolean)
 
     private external fun nativeForgetNews()
+
+    private external fun nativeOpen(text: String)
 
     private external fun nativeFileDone(ok: Boolean, text: String?)
 
@@ -92,6 +93,7 @@ class MainActivity : NativeActivity() {
         }
 
         RefreshJob.schedule(this)
+        if (savedInstanceState == null) openFrom(intent)
 
         window.decorView.post {
             findSurface(window.decorView)?.apply {
@@ -100,6 +102,22 @@ class MainActivity : NativeActivity() {
                 requestFocus()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    private fun openFrom(intent: Intent) {
+        // Coming back from the recent apps gives the old intent again.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val text = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            else -> null
+        }
+        if (!text.isNullOrBlank()) nativeOpen(text)
     }
 
     private fun findSurface(view: View): View? = when (view) {
@@ -256,31 +274,4 @@ class MainActivity : NativeActivity() {
         }
         return out.toString("UTF-8")
     }
-
-    fun playerLoad(
-        ticket: Long,
-        source: String,
-        title: String,
-        artist: String,
-        cover: String,
-        startMs: Long,
-        speed: Float,
-        boostDb: Int,
-    ) = runOnUiThread {
-        PlaybackService.load(this, Track(ticket, source, title, artist, cover, startMs), speed, boostDb)
-    }
-
-    fun playerPause(paused: Boolean) = runOnUiThread { PlaybackService.pause(paused) }
-
-    fun playerSeek(ms: Long) = runOnUiThread { PlaybackService.seek(ms) }
-
-    fun playerSpeed(speed: Float) = runOnUiThread { PlaybackService.speed(speed) }
-
-    fun playerBoost(db: Int) = runOnUiThread { PlaybackService.boost(db) }
-
-    fun playerStop() = runOnUiThread { PlaybackService.stop() }
-
-    fun playerPosition(): Long = PlaybackService.position()
-
-    fun playerDuration(): Long = PlaybackService.duration
 }

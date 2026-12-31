@@ -24,10 +24,12 @@ static HANDLE: OnceLock<LaunchHandle> = OnceLock::new();
 /// The `App`, which is there even without an activity.
 static JAVA_APP: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 
-use crate::engine::Engine;
+use crate::{car, engine::Engine, player::Command};
 
 /// The background refresh and the app can share a process, and the database opens only once.
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Given by another app before there was an engine.
+static EARLY: Mutex<Option<String>> = Mutex::new(None);
 static DARK: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
@@ -39,7 +41,11 @@ pub fn engine_in(dir: &Path) -> anyhow::Result<Engine> {
     if let Some(engine) = &*engine {
         return Ok(engine.clone());
     }
-    Ok(engine.insert(Engine::start(dir)?).clone())
+    let engine = engine.insert(Engine::start(dir)?);
+    if let Some(text) = EARLY.lock().unwrap().take() {
+        engine.open_shared(&text);
+    }
+    Ok(engine.clone())
 }
 
 pub fn install_app(app: AndroidApp) {
@@ -109,7 +115,7 @@ pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeSetDark(
     });
 }
 
-fn with_app<T>(
+pub fn with_app<T>(
     call: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Option<T> {
     let app = JAVA_APP.get()?;
@@ -153,6 +159,14 @@ pub fn open_document(address: &str) -> Option<std::fs::File> {
         .i()
     })?;
     Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(descriptor) })
+}
+
+pub fn on_wifi() -> bool {
+    with_app(|env, app| {
+        env.call_method(app, jni_str!("onWifi"), jni_sig!("()Z"), &[])?
+            .z()
+    })
+    .unwrap_or(true)
 }
 
 /// Runs `yt-dlp`, unpacked and up to date.
@@ -212,6 +226,114 @@ pub extern "system" fn Java_dev_audiphony_app_RefreshJob_nativeRefresh<'local>(
             }
         };
         env.new_string(news.join("\n"))
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Blocks until the downloads are done, for the job not to end before them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_audiphony_app_RefreshJob_nativeFinishDownloads(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    let engine = ENGINE.lock().unwrap().clone();
+    if let Some(engine) = engine {
+        engine.finish_downloads();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_audiphony_app_App_nativeNetworkChanged(
+    _env: *mut c_void,
+    _this: *mut c_void,
+    on_wifi: jni::sys::jboolean,
+) {
+    if let Some(engine) = ENGINE.lock().unwrap().as_ref() {
+        engine.network_changed(on_wifi as u8 != 0);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_audiphony_app_MainActivity_nativeOpen<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    text: JString<'local>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let text = text.try_to_string(env)?;
+        let engine = ENGINE.lock().unwrap();
+        match engine.as_ref() {
+            Some(engine) => engine.open_shared(&text),
+            None => *EARLY.lock().unwrap() = Some(text),
+        }
+        Ok(())
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// A line of `plays\tid\ttitle\tdetail\tcover` for each thing at a place of the library.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_audiphony_app_PlaybackService_nativeBrowse<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    at: JString<'local>,
+) -> JString<'local> {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<JString<'local>> {
+        let (dir, at) = (dir.try_to_string(env)?, at.try_to_string(env)?);
+        let listed = engine_in(Path::new(&dir)).and_then(|engine| {
+            let items = car::browse(&engine, &at)?.into_iter().map(|item| {
+                let cover = engine.cover(item.cover.as_deref()).unwrap_or_default();
+                let clean = |text: String| text.replace(['\t', '\n', '\r'], " ");
+                format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    item.plays,
+                    item.id,
+                    clean(item.title),
+                    clean(item.detail),
+                    cover.display()
+                )
+            });
+            Ok(items.collect::<Vec<_>>().join("\n"))
+        });
+        let listed = listed.unwrap_or_else(|e| {
+            log::error!("nothing to browse: {e:#}");
+            String::new()
+        });
+        env.new_string(listed)
+    });
+    outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Plays an item of [`car::browse`], or what fits the words, or goes on if there is neither.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_audiphony_app_PlaybackService_nativePlay<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    dir: JString<'local>,
+    item: JString<'local>,
+    words: JString<'local>,
+) {
+    let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
+        let dir = dir.try_to_string(env)?;
+        let (item, words) = (item.try_to_string(env)?, words.try_to_string(env)?);
+        let played = engine_in(Path::new(&dir)).and_then(|engine| {
+            let command = if let Some(id) = car::episode_at(&item) {
+                Command::Play(id)
+            } else if words.trim().is_empty() {
+                Command::Toggle
+            } else if let Some(id) = car::find(&engine, &words)? {
+                Command::Play(id)
+            } else {
+                return Ok(());
+            };
+            engine.player().send(command);
+            Ok(())
+        });
+        if let Err(e) = played {
+            log::error!("cannot play for the car: {e:#}");
+        }
+        Ok(())
     });
     outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

@@ -15,7 +15,7 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub use platform::{pick_copy, pick_folder, pick_text, save_text, share};
+pub use platform::{on_wifi, pick_copy, pick_folder, pick_text, save_text, share};
 
 #[cfg(not(target_os = "android"))]
 mod platform {
@@ -23,6 +23,11 @@ mod platform {
 
     use super::*;
     use crate::engine::Engine;
+
+    /// Desktops do not ask before downloading.
+    pub fn on_wifi() -> bool {
+        true
+    }
 
     pub fn open_url(url: &str) {
         if let Err(e) = open::that_detached(url) {
@@ -86,6 +91,10 @@ mod platform {
 
     type Answer = Option<std::result::Result<String, String>>;
     static WAITING: Mutex<Option<oneshot::Sender<Answer>>> = Mutex::new(None);
+
+    pub fn on_wifi() -> bool {
+        crate::android::on_wifi()
+    }
 
     pub fn open_url(url: &str) {
         with_activity(|env, activity| {

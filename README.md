@@ -17,14 +17,16 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Look at a podcast and play its episodes without subscribing
 - Open single episodes: YouTube videos, `nevent` codes and [nostr web addresses](https://github.com/nostr-protocol/nips/pull/2406)
 - Streaming, and downloads that resume
+- On Android, downloads asked for without Wi-Fi can wait for it
 - Inbox, queue that you reorder by dragging, and history
 - Favorite podcasts come first, and episodes can be favorites too if you turn that on
 - Import everything from AntennaPod
 - Archive podcasts to hide them and stop checking them, without losing their history or downloads
-- Chapters and a sleep timer
+- Chapters, times in the notes that play from there, and a sleep timer
+- Hold an episode to pick several, to queue, download or mark them as played together
 - Speed and volume boost, for all podcasts or each one, and speed presets to switch between
 - OPML import and export
-- On Android, background playback and notifications of new episodes
+- On Android, background playback, notifications of new episodes, Android Auto, and opening links shared by other apps
 - No account: everything stays on your device
 
 ## Install
@@ -95,6 +97,7 @@ The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from
     whose files are gone go too, unless no file is left, as when a drive is not mounted.
   - A new kind of source needs a `Source` variant, its module, and arms in `feed/mod.rs`.
 - `src/engine.rs`: subscribing, refreshing, covers and downloads.
+- `src/car.rs`: what Android Auto shows.
 - `src/system.rs`: links, sharing and file dialogs.
 - `src/player/`: the queue-driven player, over libmpv on the desktop and `PlaybackService` on Android.
 - `src/app.rs`, `src/ui.rs`, `src/screens/`: the interface.

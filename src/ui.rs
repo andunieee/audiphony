@@ -94,6 +94,18 @@ pub struct Playing(pub State<PlayerState>);
 #[derive(Clone, Copy, PartialEq)]
 pub struct Current(pub State<(Option<EpisodeId>, Status)>);
 
+/// The episodes to ask how to download.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Asking(pub State<Vec<EpisodeId>>);
+
+/// The episodes picked in a list to do something with them all.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Picked(pub State<Vec<EpisodeId>>);
+
+/// What another app gave, for the screen that opens it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shared(pub State<Option<String>>);
+
 /// The window is wide enough for the sidebar.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Wide(pub State<bool>);

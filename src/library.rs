@@ -517,6 +517,22 @@ impl Library {
         })
     }
 
+    pub fn set_all_played(&self, ids: &[EpisodeId], played: bool) -> Result<()> {
+        self.db.write(|tx| {
+            for id in ids {
+                if let Some(episode) = tx.episodes().get(*id)? {
+                    tx.episodes().update(&Episode {
+                        seen: true,
+                        played,
+                        position_ms: 0,
+                        ..episode
+                    })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn save_progress(
         &self,
         id: EpisodeId,
@@ -609,6 +625,24 @@ impl Library {
         })
     }
 
+    /// Puts those that are not in the queue at its end.
+    pub fn enqueue_all(&self, ids: &[EpisodeId]) -> Result<()> {
+        self.db
+            .write(|tx| ids.iter().try_for_each(|id| see(tx, *id)))?;
+        self.state.change(|s| {
+            for id in ids {
+                if !s.queue.contains(id) {
+                    s.queue.push(*id);
+                }
+            }
+        })
+    }
+
+    pub fn unqueue_all(&self, ids: &[EpisodeId]) -> Result<()> {
+        self.state
+            .change(|s| s.queue.retain(|id| !ids.contains(id)))
+    }
+
     pub fn clear_queue(&self) -> Result<()> {
         self.state.change(|s| s.queue.clear())
     }
@@ -655,7 +689,21 @@ impl Library {
 
     pub fn start_download(&self, id: EpisodeId) -> Result<()> {
         self.see(id)?;
-        self.downloads.start(id, &self.file_name(id)?)
+        self.downloads.start(id, &self.file_name(id)?, false)
+    }
+
+    /// Keeps a download for when there is Wi-Fi.
+    pub fn queue_download(&self, id: EpisodeId) -> Result<()> {
+        self.see(id)?;
+        self.downloads.start(id, &self.file_name(id)?, true)
+    }
+
+    pub fn resume_waiting_downloads(&self) -> Vec<EpisodeId> {
+        self.downloads.resume_waiting()
+    }
+
+    pub fn hold_download(&self, id: EpisodeId) -> bool {
+        self.downloads.hold(id)
     }
 
     /// Keeps a file that is complete, and gives its size.
@@ -1326,16 +1374,23 @@ pub(crate) mod tests {
         assert_eq!(state(&library, 0), Some(DownloadState::Done));
         assert_eq!(state(&library, 1), Some(DownloadState::Pending));
         assert_eq!(state(&library, 2), None);
+        assert!(!library.hold_download(ids[1]));
+        library.queue_download(ids[2]).unwrap();
         assert_eq!(library.pending_downloads(), [ids[1]]);
         assert_eq!(library.queue_ids(), [ids[2]]);
         let mut moved = feed(&["a", "b", "c"]);
         moved.episodes[0].guid = "moved".into();
+        moved.episodes[2].guid = "moved too".into();
         library
             .update_podcast(podcast, &moved, Synced::default())
             .unwrap();
         drop(library);
 
         let library = Library::open(&dir).unwrap();
+        assert_eq!(state(&library, 2), Some(DownloadState::Waiting));
+        assert_eq!(library.resume_waiting_downloads(), [ids[2]]);
+        assert!(library.hold_download(ids[2]));
+        assert_eq!(state(&library, 2), Some(DownloadState::Waiting));
         let file = library.download(ids[0]).unwrap().file;
         assert_eq!(std::fs::read(&file).unwrap(), b"sound");
         library.finish(ids[0]).unwrap();

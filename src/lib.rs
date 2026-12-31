@@ -2,6 +2,8 @@
 mod android;
 pub mod antennapod;
 mod app;
+#[cfg(any(test, target_os = "android"))]
+mod car;
 mod downloads;
 mod engine;
 mod feed;

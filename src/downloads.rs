@@ -13,12 +13,18 @@ use crate::{library::now, store::EpisodeId};
 
 const PART: &str = "part";
 const TAG: &str = "tag";
+/// Marks a part to be fetched only on Wi-Fi.
+const WIFI: &str = "wifi";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadState {
+    /// For Wi-Fi.
+    Waiting,
     Pending,
     Done,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +53,10 @@ pub fn name_of(podcast_key: &str, guid: &str) -> String {
 
 pub fn tag_of(part: &Path) -> PathBuf {
     part.with_extension(TAG)
+}
+
+fn wifi_mark_of(part: &Path) -> PathBuf {
+    part.with_extension(WIFI)
 }
 
 impl Downloads {
@@ -78,17 +88,19 @@ impl Downloads {
             else {
                 continue;
             };
-            if extension == TAG {
+            if extension == TAG || extension == WIFI {
                 continue;
             }
             let Some(id) = episodes.get(&name) else {
                 log::warn!("{} is of no episode", path.display());
                 continue;
             };
-            let state = if extension == PART {
-                DownloadState::Pending
-            } else {
+            let state = if extension != PART {
                 DownloadState::Done
+            } else if wifi_mark_of(&path).exists() {
+                DownloadState::Waiting
+            } else {
+                DownloadState::Pending
             };
             if known.get(id).is_none_or(|k| k.state != DownloadState::Done) {
                 known.insert(*id, found(path, state)?);
@@ -118,8 +130,31 @@ impl Downloads {
         pending.map(|(id, _)| *id).collect()
     }
 
+    /// Makes those that wait for Wi-Fi pending, and gives them, the oldest first.
+    pub fn resume_waiting(&self) -> Vec<EpisodeId> {
+        let mut known = self.known.lock().unwrap();
+        let mut waiting = vec![];
+        for (id, download) in known.iter_mut() {
+            if download.state == DownloadState::Waiting {
+                download.state = DownloadState::Pending;
+                waiting.push((download.at, *id));
+            }
+        }
+        waiting.sort();
+        waiting.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Makes a pending download wait for Wi-Fi again, if it is only for that.
+    pub fn hold(&self, id: EpisodeId) -> bool {
+        let mut known = self.known.lock().unwrap();
+        let held = known
+            .get_mut(&id)
+            .filter(|d| d.state == DownloadState::Pending && wifi_mark_of(&d.file).exists());
+        held.map(|d| d.state = DownloadState::Waiting).is_some()
+    }
+
     /// Leaves an empty file for it, so that it goes on after a restart.
-    pub fn start(&self, id: EpisodeId, name: &str) -> Result<()> {
+    pub fn start(&self, id: EpisodeId, name: &str, on_wifi_only: bool) -> Result<()> {
         let file = self.dir.join(name).with_extension(PART);
         let mut known = self.known.lock().unwrap();
         OpenOptions::new()
@@ -127,8 +162,16 @@ impl Downloads {
             .append(true)
             .open(&file)
             .context("Could not keep the download")?;
+        let mark = wifi_mark_of(&file);
+        let state = if on_wifi_only {
+            fs::write(mark, "").context("Could not keep the download")?;
+            DownloadState::Waiting
+        } else {
+            remove_if_there(&mark).context("Could not start the download")?;
+            DownloadState::Pending
+        };
         let download = Download {
-            state: DownloadState::Pending,
+            state,
             file,
             size: 0,
             at: now(),
@@ -144,12 +187,15 @@ impl Downloads {
         let file = self.dir.join(name).with_extension(extension);
         fs::rename(&download.file, &file).context("Could not keep the file")?;
         let _ = fs::remove_file(tag_of(&download.file));
+        let _ = fs::remove_file(wifi_mark_of(&download.file));
         *download = found(file, DownloadState::Done)?;
         Ok(download.size)
     }
 
     pub fn fail(&self, id: EpisodeId, reason: String) {
-        if let Some(download) = self.known.lock().unwrap().get_mut(&id) {
+        if let Some(download) = self.known.lock().unwrap().get_mut(&id)
+            && download.state == DownloadState::Pending
+        {
             download.state = DownloadState::Failed { reason };
         }
     }
@@ -167,6 +213,7 @@ impl Downloads {
         let file = self.dir.join(name).with_extension(extension);
         fs::rename(&download.file, &file)?;
         let _ = fs::rename(tag_of(&download.file), tag_of(&file));
+        let _ = fs::rename(wifi_mark_of(&download.file), wifi_mark_of(&file));
         download.file = file;
         Ok(())
     }
@@ -175,14 +222,18 @@ impl Downloads {
         let mut known = self.known.lock().unwrap();
         if let Some(download) = known.get(&id) {
             let _ = fs::remove_file(tag_of(&download.file));
-            match fs::remove_file(&download.file) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Err(e).context("Could not delete the download");
-                }
-                _ => known.remove(&id),
-            };
+            let _ = fs::remove_file(wifi_mark_of(&download.file));
+            remove_if_there(&download.file).context("Could not delete the download")?;
+            known.remove(&id);
         }
         Ok(())
+    }
+}
+
+fn remove_if_there(file: &Path) -> std::io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 

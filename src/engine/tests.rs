@@ -188,6 +188,41 @@ fn subscribes_refreshes_and_downloads() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn downloads_wait_for_wifi() {
+    let dir = temp_dir("wifi");
+    let server = Server::start();
+    server.serve_feed(&["one", "two"]);
+    server.serve("/one.mp3", "audio/mpeg", vec![7; 300_000]);
+    server.serve("/two.mp3", "audio/mpeg", vec![7; 300_000]);
+    let engine = Engine::start(&dir).unwrap();
+    let rt = Runtime::new().unwrap();
+    let feed = format!("{}/feed", server.url);
+    let id = rt.block_on(engine.subscribe(feed)).unwrap();
+    let episodes = engine.library().episodes_of(id).unwrap();
+    let (one, two) = (episodes[0].episode.id, episodes[1].episode.id);
+    let state = |id| engine.library().download(id).map(|d| d.state);
+
+    engine.network_changed(false);
+    engine.download_on_wifi(one);
+    engine.download(two);
+    wait("the one for now", || {
+        state(two) == Some(DownloadState::Done)
+    });
+    assert_eq!(state(one), Some(DownloadState::Waiting));
+
+    engine.network_changed(true);
+    engine.network_changed(false);
+    let there = [Some(DownloadState::Waiting), Some(DownloadState::Done)];
+    assert!(there.contains(&state(one)));
+    engine.network_changed(true);
+    wait("the one for Wi-Fi", || {
+        state(one) == Some(DownloadState::Done)
+    });
+    assert_eq!(std::fs::read_dir(dir.join("audio")).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Plays silence through libmpv.
 #[test]
 #[ignore = "needs libmpv and ffmpeg"]

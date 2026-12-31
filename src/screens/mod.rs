@@ -18,4 +18,6 @@ pub use podcast::PodcastScreen;
 pub use podcasts::{ArchivedScreen, PodcastsScreen};
 #[cfg(test)]
 pub use row::NARROW_HEIGHT;
+#[cfg(any(test, target_os = "android"))]
+pub use row::summary;
 pub use settings::SettingsScreen;

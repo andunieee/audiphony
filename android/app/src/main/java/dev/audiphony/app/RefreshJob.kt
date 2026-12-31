@@ -24,6 +24,9 @@ class RefreshJob : JobService() {
         @JvmStatic
         private external fun nativeRefresh(dir: String): String
 
+        @JvmStatic
+        private external fun nativeFinishDownloads()
+
         fun schedule(context: Context) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             if (scheduler.getPendingJob(JOB) != null) return
@@ -42,6 +45,7 @@ class RefreshJob : JobService() {
         thread {
             val news = nativeRefresh(filesDir.path).lines().filter { it.isNotEmpty() }
             if (news.isNotEmpty() && !MainActivity.visible) notify(news)
+            nativeFinishDownloads()
             jobFinished(params, false)
         }
         return true

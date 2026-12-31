@@ -1,6 +1,22 @@
 use freya::prelude::*;
 
-use crate::{fmt, player::Command, store::EpisodeId, ui::*};
+use crate::{engine::Engine, fmt, player::Command, store::EpisodeId, ui::*};
+
+pub fn play_from(engine: &Engine, id: EpisodeId, ms: u64) {
+    let now = engine
+        .player()
+        .state()
+        .borrow()
+        .now
+        .as_ref()
+        .map(|now| now.episode);
+    engine.act(id, move |engine, id| {
+        if now != Some(id) {
+            engine.player().send(Command::Play(id));
+        }
+        engine.player().send(Command::SeekTo(ms));
+    });
+}
 
 /// The chapters of an episode, if it has them. Pressing one plays it.
 #[derive(PartialEq)]
@@ -54,15 +70,7 @@ impl Component for Chapters {
                     .padding((9., 0.))
                     .spacing(12.)
                     .cursor(CursorIcon::Pointer)
-                    .on_press(move |_| {
-                        let start = chapter.start_ms;
-                        engine.act(id, move |engine, id| {
-                            if !current {
-                                engine.player().send(Command::Play(id));
-                            }
-                            engine.player().send(Command::SeekTo(start));
-                        });
-                    })
+                    .on_press(move |_| play_from(&engine, id, chapter.start_ms))
                     .child(line(fmt::clock(chapter.start_ms), 14., colors.dim).width(Size::px(58.)))
                     .child(
                         label()

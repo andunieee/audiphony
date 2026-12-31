@@ -4,11 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -16,22 +16,29 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaDescription
 import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.browse.MediaBrowser.MediaItem
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.service.media.MediaBrowserService
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
+import kotlin.concurrent.thread
 
 private const val TAG = "audiphony"
 private const val CHANNEL = "playback"
@@ -55,6 +62,16 @@ private const val CONTROL_SEEK_TO = 5
 private const val CLOCK_EVERY_MS = 1000L
 private const val LOOKUP_MS = 150_000L
 
+private const val ROOT = "root"
+private const val QUEUE = "queue"
+
+/** Android Auto and the assistants. Parts of the system are told by their permission. */
+private val BROWSERS = setOf(
+    "com.google.android.projection.gearhead",
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.carassistant",
+)
+
 class Track(
     val ticket: Long,
     /** Empty while it is being looked up. */
@@ -68,8 +85,9 @@ class Track(
 /**
  * Plays with Android's own player as a foreground service, so it goes on with the screen off. Rust decides what
  * plays and what the notification's buttons do. Everything is on the main thread, but [position] and [duration].
+ * Cars browse the library through it, even while nothing plays.
  */
-class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
+class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeListener {
     /** Where the player was at a moment, to tell where it is now without asking it. */
     private class Clock(val position: Long, val at: Long, val rate: Float)
 
@@ -93,6 +111,12 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
 
         @JvmStatic
         private external fun nativeControl(what: Int, value: Long)
+
+        @JvmStatic
+        private external fun nativeBrowse(dir: String, at: String): String
+
+        @JvmStatic
+        private external fun nativePlay(dir: String, item: String, words: String)
 
         fun load(context: Context, next: Track, nextSpeed: Float, nextBoostDb: Int) {
             track = next
@@ -161,6 +185,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
     private lateinit var session: MediaSession
     private lateinit var audio: AudioManager
     private lateinit var focus: AudioFocusRequest
+    private val clients = mutableSetOf<String>()
     private var wifiLock: WifiManager.WifiLock? = null
 
     /** While the address of the track is looked up: no player keeps the phone awake then. */
@@ -183,8 +208,6 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onCreate() {
         super.onCreate()
         val channel = NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW)
@@ -206,7 +229,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         session = MediaSession(this, TAG)
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() {
-                if (paused) nativeControl(CONTROL_TOGGLE, 0)
+                if (track == null) play("", "") else if (paused) nativeControl(CONTROL_TOGGLE, 0)
             }
 
             override fun onPause() {
@@ -222,7 +245,55 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
             override fun onFastForward() = nativeControl(CONTROL_FORWARD, 0)
 
             override fun onSeekTo(pos: Long) = nativeControl(CONTROL_SEEK_TO, pos)
+
+            override fun onPlayFromMediaId(mediaId: String, extras: Bundle?) = play(mediaId, "")
+
+            override fun onPlayFromSearch(query: String?, extras: Bundle?) = play("", query.orEmpty())
+
+            override fun onCustomAction(action: String, extras: Bundle?) {
+                when (action) {
+                    "back" -> nativeControl(CONTROL_BACK, 0)
+                    "forward" -> nativeControl(CONTROL_FORWARD, 0)
+                }
+            }
         })
+        session.setPlaybackState(state(PlaybackState.STATE_NONE))
+        sessionToken = session.sessionToken
+    }
+
+    /** The first use opens the library, which takes a while. */
+    private fun play(item: String, words: String) {
+        thread { nativePlay(filesDir.path, item, words) }
+    }
+
+    override fun onGetRoot(client: String, uid: Int, hints: Bundle?): BrowserRoot? {
+        if (hints?.getBoolean(BrowserRoot.EXTRA_RECENT) == true) return null
+        val isKnown = uid == Process.myUid() || uid == Process.SYSTEM_UID ||
+            (client in BROWSERS && packageManager.getPackagesForUid(uid)?.contains(client) == true) ||
+            checkPermission("android.permission.MEDIA_CONTENT_CONTROL", -1, uid) == PackageManager.PERMISSION_GRANTED
+        if (!isKnown) return null
+        clients += client
+        return BrowserRoot(ROOT, null)
+    }
+
+    override fun onLoadChildren(parent: String, result: Result<MutableList<MediaItem>>) {
+        result.detach()
+        val readers = clients.toList()
+        thread {
+            val lines = nativeBrowse(filesDir.path, parent).lines().filter { it.isNotEmpty() }
+            result.sendResult(lines.map { item(it, readers) }.toMutableList())
+        }
+    }
+
+    private fun item(line: String, readers: List<String>): MediaItem {
+        val (plays, id, title, detail, cover) = line.split('\t')
+        val description = MediaDescription.Builder().setMediaId(id).setTitle(title).setSubtitle(detail)
+        if (cover.isNotEmpty()) {
+            val picture = FileProvider.getUriForFile(this, "$packageName.covers", File(cover))
+            readers.forEach { grantUriPermission(it, picture, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            description.setIconUri(picture)
+        }
+        return MediaItem(description.build(), if (plays == "true") MediaItem.FLAG_PLAYABLE else MediaItem.FLAG_BROWSABLE)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -259,6 +330,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         wifiLock?.acquire()
         cover = track.cover.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) }
         session.isActive = true
+        notifyChildrenChanged(QUEUE)
         if (track.source.isEmpty()) {
             lookupLock.acquire(LOOKUP_MS)
             show()
@@ -414,19 +486,24 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
                 .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover)
                 .build()
         )
-        session.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP or
-                        PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD or
-                        PlaybackState.ACTION_SEEK_TO
-                )
-                .setState(state, position().coerceAtLeast(0), if (state == PlaybackState.STATE_PLAYING) speed else 0f)
-                .build()
-        )
+        session.setPlaybackState(state(state))
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
     }
+
+    private fun state(state: Int): PlaybackState =
+        PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP or
+                    PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD or
+                    PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
+                    PlaybackState.ACTION_PLAY_FROM_SEARCH
+            )
+            // Cars have no buttons for rewinding and forwarding.
+            .addCustomAction("back", "Back", android.R.drawable.ic_media_rew)
+            .addCustomAction("forward", "Forward", android.R.drawable.ic_media_ff)
+            .setState(state, position().coerceAtLeast(0), if (state == PlaybackState.STATE_PLAYING) speed else 0f)
+            .build()
 
     private fun notification(): Notification {
         val open = PendingIntent.getActivity(
@@ -497,6 +574,7 @@ class PlaybackService : Service(), AudioManager.OnAudioFocusChangeListener {
         running = null
         letGo()
         session.isActive = false
+        session.setPlaybackState(state(PlaybackState.STATE_NONE))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

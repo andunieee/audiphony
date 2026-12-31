@@ -1,6 +1,6 @@
 use freya::{icons::lucide, prelude::*};
 
-use super::chapters::Chapters;
+use super::chapters::{Chapters, play_from};
 use super::row::{DownloadButton, PlayButton, QueueButton, summary};
 use crate::{
     app::{Route, open},
@@ -131,14 +131,7 @@ impl Component for EpisodeScreen {
         }
         content.push(Chapters { episode: id }.into_element());
         if let Some(notes) = notes.filter(|notes| !notes.is_empty()) {
-            content.push(
-                SelectableText::new()
-                    .width(Size::fill())
-                    .font_size(15.)
-                    .line_height(1.45)
-                    .span(notes)
-                    .into_element(),
-            );
+            content.push(shown_notes(&engine, &view, &notes).into_element());
         }
         rect()
             .expanded()
@@ -151,6 +144,32 @@ impl Component for EpisodeScreen {
                     .child(page(content)),
             )
     }
+}
+
+/// The notes, where pressing a time plays from it.
+fn shown_notes(engine: &Engine, view: &EpisodeView, notes: &str) -> SelectableText {
+    let id = view.episode.id;
+    let text = SelectableText::new()
+        .width(Size::fill())
+        .font_size(15.)
+        .line_height(1.45);
+    let pieces = fmt::split_times(notes).into_iter();
+    pieces.fold(text, |text, (piece, ms)| {
+        let ms = ms.filter(|ms| view.duration_ms.is_none_or(|all| *ms < all));
+        let Some(ms) = ms else {
+            return text.span(piece.to_owned());
+        };
+        let engine = engine.clone();
+        text.child(
+            rect()
+                .cursor(CursorIcon::Pointer)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    play_from(&engine, id, ms);
+                })
+                .child(line(piece, 15., ACCENT)),
+        )
+    })
 }
 
 /// The page of the episode, and a way to pass it on.

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use freya::{icons::lucide, prelude::*};
 
@@ -9,6 +9,7 @@ use crate::{
     fmt,
     library::{EpisodeView, Move},
     player::{Command, Status},
+    previews::is_preview,
     store::{EpisodeId, PodcastId},
     ui::*,
 };
@@ -20,6 +21,9 @@ const BUTTON: f32 = 32.;
 /// How close to the ends of the list a dragged row makes it scroll, and by how much at most.
 const EDGE: f64 = 70.;
 const EDGE_STEP: f64 = 14.;
+const HOLD: Duration = Duration::from_millis(450);
+/// How far a pointer can stray while it holds a row.
+const STRAY: f64 = 10.;
 const FRAME: Duration = Duration::from_millis(16);
 
 /// What the list is for, which decides the buttons of its rows.
@@ -141,6 +145,18 @@ impl Component for EpisodeList {
             });
         });
 
+        let picking = use_consume::<Picked>().0;
+        let picked: Vec<EpisodeId> = {
+            let picked: HashSet<_> = picking.read().iter().copied().collect();
+            let ids = self.episodes.iter().map(|view| view.episode.id);
+            ids.filter(|id| picked.contains(id)).collect()
+        };
+        let is_picking = !picked.is_empty();
+        let bar = is_picking.then(|| PickedBar {
+            episodes: self.episodes.clone(),
+            picked: picked.clone(),
+        });
+
         let mut episodes = self.episodes.clone();
         let row = f64::from(height);
         let mut lifted = None;
@@ -157,7 +173,7 @@ impl Component for EpisodeList {
             lifted = Some((to, (top - to as f64 * row) as f32));
         }
         let older = self.older;
-        let length = episodes.len() + usize::from(older.is_some());
+        let length = episodes.len() + usize::from(older.is_some()) + usize::from(is_picking);
         let skipped = usize::from(older.is_some_and(|older| older.first));
         rect()
             .expanded()
@@ -186,13 +202,17 @@ impl Component for EpisodeList {
             .on_touch_cancel(move |_| drag.set_if_modified(None))
             .child(
                 VirtualScrollView::new_with_data_controlled(
-                    (episodes, lifted, older),
+                    (episodes, lifted, older, picked),
                     move |item,
-                          (episodes, lifted, _): &(
+                          (episodes, lifted, _, picked): &(
                         Vec<EpisodeView>,
                         Option<(usize, f32)>,
                         Option<Older>,
+                        Vec<EpisodeId>,
                     )| {
+                        if is_picking && item.index + 1 == length {
+                            return rect().key("under the bar").height(Size::px(item.size));
+                        }
                         let at = item.index.checked_sub(skipped);
                         let Some(view) = at.and_then(|at| episodes.get(at)).cloned() else {
                             return rect()
@@ -204,7 +224,7 @@ impl Component for EpisodeList {
                         };
                         let id = view.episode.id;
                         let lifted = lifted.filter(|(index, _)| *index == item.index);
-                        let handle = (kind == ListKind::Queue).then(|| {
+                        let handle = (kind == ListKind::Queue && !is_picking).then(|| {
                             let top = item.index as f64 * row;
                             handle(move |e| {
                                 let y = e.global_location().y;
@@ -229,18 +249,20 @@ impl Component for EpisodeList {
                                     .background(colors().raised)
                             })
                             .maybe_child(handle)
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.))
-                                    .height(Size::fill())
-                                    .child(EpisodeRow { view, kind }),
-                            )
+                            .child(rect().width(Size::flex(1.)).height(Size::fill()).child(
+                                EpisodeRow {
+                                    view,
+                                    kind,
+                                    picked: is_picking.then(|| picked.contains(&id)),
+                                },
+                            ))
                     },
                     scroll,
                 )
                 .length(length)
                 .item_size(height),
             )
+            .maybe_child(bar)
     }
 }
 
@@ -260,10 +282,124 @@ fn handle(mut on_grab: impl FnMut(Event<PointerEventData>) + 'static) -> Rect {
         .child(icon(lucide::grip_vertical(), 20., colors().dim))
 }
 
+/// What to do with the picked episodes, over the end of the list.
+#[derive(PartialEq)]
+struct PickedBar {
+    episodes: Vec<EpisodeView>,
+    picked: Vec<EpisodeId>,
+}
+
+impl Component for PickedBar {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_engine();
+        let colors = colors();
+        let mut picking = use_consume::<Picked>().0;
+        let asking = use_consume::<Asking>().0;
+        let ids: HashSet<_> = self.picked.iter().copied().collect();
+        let views = || (self.episodes.iter()).filter(|view| ids.contains(&view.episode.id));
+        let queued = views().all(|view| view.queued);
+        let played = views().all(|view| view.episode.played);
+        let missing: Vec<_> = views()
+            .filter(|view| !view.is_local())
+            .filter(|view| {
+                let state = view.download.as_ref().map(|d| &d.state);
+                matches!(state, None | Some(DownloadState::Failed { .. }))
+            })
+            .map(|view| view.episode.id)
+            .collect();
+        let below: Vec<_> = (self.episodes.iter())
+            .map(|view| view.episode.id)
+            .skip_while(|id| !ids.contains(id))
+            .collect();
+        let button = |glyph: Bytes, act: Box<dyn Fn(&Engine, &[EpisodeId])>, on: &[EpisodeId]| {
+            let (engine, on) = (engine.clone(), on.to_vec());
+            icon_button(glyph, colors.text, move || {
+                picking.set(vec![]);
+                act(&engine, &on);
+            })
+        };
+        rect()
+            .layer(Layer::Overlay)
+            .position(Position::new_absolute().bottom(8.).left(0.))
+            .width(Size::fill())
+            .padding((0., 12.))
+            .child(
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .height(Size::px(52.))
+                    .content(Content::flex())
+                    .cross_align(Alignment::center())
+                    .padding((0., 8.))
+                    .corner_radius(14.)
+                    .background(colors.raised)
+                    .child(icon_button(lucide::x(), colors.text, move || {
+                        picking.set(vec![])
+                    }))
+                    .child(
+                        line(self.picked.len().to_string(), 15., colors.text).width(Size::flex(1.)),
+                    )
+                    .child(
+                        rect()
+                            .padding((9., 10.))
+                            .cursor(CursorIcon::Pointer)
+                            .on_press(move |_| picking.set(below.clone()))
+                            .child(line("All below", 14., ACCENT)),
+                    )
+                    .child(button(
+                        if queued {
+                            lucide::list_x()
+                        } else {
+                            lucide::list_plus()
+                        },
+                        Box::new(move |engine, ids| {
+                            engine.change(|library| {
+                                if queued {
+                                    library.unqueue_all(ids)
+                                } else {
+                                    library.enqueue_all(ids)
+                                }
+                            })
+                        }),
+                        &self.picked,
+                    ))
+                    .maybe(!missing.is_empty(), |el| {
+                        el.child(button(
+                            lucide::download(),
+                            Box::new(move |engine, ids| ask_to_download(engine, asking, ids)),
+                            &missing,
+                        ))
+                    })
+                    .child(button(
+                        if played {
+                            lucide::undo_2()
+                        } else {
+                            lucide::check()
+                        },
+                        Box::new(move |engine, ids| engine.set_all_played(ids, !played)),
+                        &self.picked,
+                    )),
+            )
+    }
+}
+
+/// Downloads episodes, asking first if there is no Wi-Fi.
+fn ask_to_download(engine: &Engine, mut asking: State<Vec<EpisodeId>>, ids: &[EpisodeId]) {
+    if engine.on_wifi() {
+        for id in ids {
+            engine.act(*id, |engine, id| engine.download(id));
+        }
+    } else {
+        asking.set(ids.to_vec());
+    }
+}
+
 #[derive(PartialEq)]
 struct EpisodeRow {
     view: EpisodeView,
     kind: ListKind,
+    /// None while no episode is.
+    picked: Option<bool>,
 }
 
 impl Component for EpisodeRow {
@@ -292,6 +428,63 @@ impl Component for EpisodeRow {
             view: self.view.clone(),
             kind: self.kind,
         };
+        let picked = self.picked;
+        let actions = move || match picked {
+            None => buttons.clone().into_element(),
+            Some(picked) => {
+                let (glyph, color) = if picked {
+                    (lucide::circle_check(), ACCENT)
+                } else {
+                    (lucide::circle(), colors.dim)
+                };
+                rect()
+                    .width(Size::px(BUTTON))
+                    .height(Size::px(BUTTON))
+                    .center()
+                    .child(icon(glyph, 20., color))
+                    .into_element()
+            }
+        };
+        let mut picking = use_consume::<Picked>().0;
+        let pick = move || {
+            if picked.is_none() {
+                picking.set(vec![id]);
+            } else if picked == Some(true) {
+                picking.write().retain(|other| *other != id);
+            } else {
+                picking.write().push(id);
+            }
+        };
+        let can_pick = !is_preview(self.view.episode.podcast.0);
+        let mut holding = use_state(|| None::<(f64, f64)>);
+        let mut held = use_state(|| false);
+        let mut holds = use_state(|| 0u32);
+        let on_down = move |e: Event<PointerEventData>| {
+            held.set_if_modified(false);
+            if !can_pick {
+                return;
+            }
+            if let PointerEventData::Mouse(mouse) = e.data()
+                && mouse.button == Some(MouseButton::Right)
+            {
+                return pick.clone()();
+            }
+            if !e.data().is_primary() || picked.is_some() {
+                return;
+            }
+            let at = e.global_location();
+            holding.set(Some((at.x, at.y)));
+            *holds.write() += 1;
+            let this = *holds.peek();
+            spawn(async move {
+                async_io::Timer::after(HOLD).await;
+                if holding.peek().is_some() && *holds.peek() == this {
+                    holding.set(None);
+                    held.set(true);
+                    picking.set(vec![id]);
+                }
+            });
+        };
         let texts = rect().width(Size::flex(1.));
         let texts = if wide {
             texts
@@ -313,7 +506,7 @@ impl Component for EpisodeRow {
                             )
                             .child(detail(summary(&self.view, false, stars), 11.)),
                     )
-                    .child(buttons.clone()),
+                    .child(actions()),
             )
         };
         let row = rect()
@@ -324,7 +517,7 @@ impl Component for EpisodeRow {
             .spacing(10.)
             .child(cover(&engine, self.view.cover.as_deref(), COVER))
             .child(texts)
-            .maybe_child(wide.then_some(buttons));
+            .maybe_child(wide.then(actions));
         rect()
             .expanded()
             .main_align(Alignment::center())
@@ -339,7 +532,28 @@ impl Component for EpisodeRow {
                 },
             ))
             .cursor(CursorIcon::Pointer)
-            .on_press(move |_| open(Route::Episode { id: id.0 }))
+            .maybe(picked == Some(true), |el| el.background(ACCENT.with_a(24)))
+            .on_pointer_down(on_down)
+            .on_capture_global_pointer_move(move |e: Event<PointerEventData>| {
+                let from = *holding.peek();
+                let at = e.global_location();
+                if from.is_some_and(|(x, y)| (at.x - x).hypot(at.y - y) > STRAY) {
+                    holding.set(None);
+                }
+            })
+            .on_capture_global_pointer_up(move |_: Event<PointerEventData>| {
+                holding.set_if_modified(None)
+            })
+            .on_touch_cancel(move |_| holding.set_if_modified(None))
+            .on_press(move |_| {
+                if *held.peek() {
+                    held.set(false);
+                } else if picked.is_some() {
+                    pick.clone()();
+                } else {
+                    open(Route::Episode { id: id.0 });
+                }
+            })
             .child(row)
     }
 }
@@ -352,6 +566,9 @@ pub fn summary(view: &EpisodeView, with_podcast: bool, stars: bool) -> String {
     }
     if with_podcast {
         parts.push(view.podcast.clone());
+    }
+    if (view.download.as_ref()).is_some_and(|d| d.state == DownloadState::Waiting) {
+        parts.push("Queued for Wi-Fi".into());
     }
     if view.episode.published > 0 {
         parts.push(fmt::day(view.episode.published));
@@ -480,7 +697,19 @@ impl Component for DownloadButton {
         let progress = use_consume::<Downloading>().0;
         let id = self.view.episode.id;
         let state = self.view.download.as_ref().map(|d| &d.state);
+        let mut asking = use_consume::<Asking>().0;
+        let download = {
+            let engine = engine.clone();
+            move || ask_to_download(&engine, asking, &[id])
+        };
         match state {
+            Some(DownloadState::Waiting) => round_button(
+                lucide::clock(),
+                size,
+                ACCENT,
+                Color::TRANSPARENT,
+                move || asking.set(vec![id]),
+            ),
             Some(DownloadState::Pending) => {
                 let text = match progress.read().get(&id) {
                     Some((size, Some(total))) => format!("{}%", size * 100 / (*total).max(1)),
@@ -509,14 +738,14 @@ impl Component for DownloadButton {
                 size,
                 colors.error,
                 Color::TRANSPARENT,
-                move || engine.download(id),
+                download,
             ),
             None => round_button(
                 lucide::download(),
                 size,
                 colors.dim,
                 Color::TRANSPARENT,
-                move || engine.act(id, |engine, id| engine.download(id)),
+                download,
             ),
         }
     }

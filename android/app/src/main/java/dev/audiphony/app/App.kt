@@ -1,7 +1,12 @@
 package dev.audiphony.app
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.util.Log
@@ -11,13 +16,65 @@ import java.util.concurrent.TimeUnit
 
 private const val UPDATED_AT = "ytDlpUpdatedAt"
 
+/** The `player*` methods are called from Rust, and work without an activity. */
 class App : Application() {
+    private val main = Handler(Looper.getMainLooper())
+
     private external fun nativeInstall()
+
+    private external fun nativeNetworkChanged(onWifi: Boolean)
 
     override fun onCreate() {
         super.onCreate()
         System.loadLibrary("audiphony")
         nativeInstall()
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+                nativeNetworkChanged(isWifi(capabilities))
+
+            override fun onLost(network: Network) = nativeNetworkChanged(false)
+        })
+    }
+
+    private val connectivity get() = getSystemService(ConnectivityManager::class.java)
+
+    private fun isWifi(capabilities: NetworkCapabilities) =
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+
+    /** Called from Rust. */
+    fun onWifi(): Boolean =
+        connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.let(::isWifi) ?: false
+
+    fun playerLoad(
+        ticket: Long,
+        source: String,
+        title: String,
+        artist: String,
+        cover: String,
+        startMs: Long,
+        speed: Float,
+        boostDb: Int,
+    ) = onMain {
+        PlaybackService.load(this, Track(ticket, source, title, artist, cover, startMs), speed, boostDb)
+    }
+
+    fun playerPause(paused: Boolean) = onMain { PlaybackService.pause(paused) }
+
+    fun playerSeek(ms: Long) = onMain { PlaybackService.seek(ms) }
+
+    fun playerSpeed(speed: Float) = onMain { PlaybackService.speed(speed) }
+
+    fun playerBoost(db: Int) = onMain { PlaybackService.boost(db) }
+
+    fun playerStop() = onMain { PlaybackService.stop() }
+
+    fun playerPosition(): Long = PlaybackService.position()
+
+    fun playerDuration(): Long = PlaybackService.duration
+
+    private fun onMain(act: () -> Unit) {
+        main.post(act)
     }
 
     /** Called from Rust, as is [openDocument]. */

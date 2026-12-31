@@ -1,4 +1,4 @@
-//! `PlaybackService` plays; this drives it through `MainActivity` and hears back from it.
+//! `PlaybackService` plays; this drives it through `App` and hears back from it.
 
 use std::sync::{Mutex, mpsc};
 
@@ -9,7 +9,7 @@ use jni::{
 };
 
 use super::{Backend, Command, Track, Update};
-use crate::android::with_activity;
+use crate::android::with_app;
 
 static LISTENER: Mutex<Option<mpsc::Sender<Command>>> = Mutex::new(None);
 
@@ -33,13 +33,13 @@ impl Backend for Service {
 
     fn load(&self, ticket: u64, track: Track) {
         let cover = track.cover.unwrap_or_default();
-        with_activity(|env, activity| {
+        with_app(|env, app| {
             let source = env.new_string(&track.source)?;
             let title = env.new_string(&track.title)?;
             let artist = env.new_string(&track.artist)?;
             let cover = env.new_string(cover.to_string_lossy())?;
             env.call_method(
-                activity,
+                app,
                 jni_str!("playerLoad"),
                 jni_sig!(
                     "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JFI)V"
@@ -60,9 +60,9 @@ impl Backend for Service {
     }
 
     fn pause(&self, paused: bool) {
-        with_activity(|env, activity| {
+        with_app(|env, app| {
             env.call_method(
-                activity,
+                app,
                 jni_str!("playerPause"),
                 jni_sig!("(Z)V"),
                 &[paused.into()],
@@ -72,9 +72,9 @@ impl Backend for Service {
     }
 
     fn seek(&self, ms: u64) {
-        with_activity(|env, activity| {
+        with_app(|env, app| {
             env.call_method(
-                activity,
+                app,
                 jni_str!("playerSeek"),
                 jni_sig!("(J)V"),
                 &[(ms as jlong).into()],
@@ -84,9 +84,9 @@ impl Backend for Service {
     }
 
     fn set_speed(&self, speed: f64) {
-        with_activity(|env, activity| {
+        with_app(|env, app| {
             env.call_method(
-                activity,
+                app,
                 jni_str!("playerSpeed"),
                 jni_sig!("(F)V"),
                 &[(speed as f32).into()],
@@ -96,9 +96,9 @@ impl Backend for Service {
     }
 
     fn set_boost(&self, db: u8) {
-        with_activity(|env, activity| {
+        with_app(|env, app| {
             env.call_method(
-                activity,
+                app,
                 jni_str!("playerBoost"),
                 jni_sig!("(I)V"),
                 &[jint::from(db).into()],
@@ -108,20 +108,23 @@ impl Backend for Service {
     }
 
     fn stop(&self) {
-        crate::android::call_activity(jni_str!("playerStop"));
+        with_app(|env, app| {
+            env.call_method(app, jni_str!("playerStop"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
     }
 
     fn position(&self) -> Option<u64> {
-        with_activity(|env, activity| {
-            env.call_method(activity, jni_str!("playerPosition"), jni_sig!("()J"), &[])?
+        with_app(|env, app| {
+            env.call_method(app, jni_str!("playerPosition"), jni_sig!("()J"), &[])?
                 .j()
         })
         .and_then(|ms| ms.try_into().ok())
     }
 
     fn duration(&self) -> Option<u64> {
-        with_activity(|env, activity| {
-            env.call_method(activity, jni_str!("playerDuration"), jni_sig!("()J"), &[])?
+        with_app(|env, app| {
+            env.call_method(app, jni_str!("playerDuration"), jni_sig!("()J"), &[])?
                 .j()
         })
         .and_then(|ms| ms.try_into().ok())

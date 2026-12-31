@@ -69,6 +69,16 @@ impl Component for AddScreen {
             });
         };
         let mut on_submit = submit.clone();
+        let mut shared = use_consume::<Shared>().0;
+        let mut on_shared = submit.clone();
+        use_side_effect(move || {
+            let given = shared.read().clone();
+            if let Some(text) = given {
+                shared.set(None);
+                input.set(text);
+                on_shared();
+            }
+        });
         let button = if is_address(&input.read()) {
             "Open"
         } else {

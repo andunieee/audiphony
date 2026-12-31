@@ -3,7 +3,10 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,6 +21,8 @@ use tokio::{
     time::Instant,
 };
 
+#[cfg(any(test, target_os = "android"))]
+use crate::feed::address_in;
 use crate::{
     USER_AGENT, antennapod,
     downloads::tag_of,
@@ -29,6 +34,7 @@ use crate::{
     player::{Command, Player, Surroundings},
     previews::{self, Preview, Previews, is_preview},
     store::*,
+    system,
 };
 
 const COVER_SIZE: u32 = 512;
@@ -83,8 +89,11 @@ struct Inner {
     /// New episodes the user was not notified of.
     news: Mutex<Vec<String>>,
     chapters_asked: Mutex<HashSet<EpisodeId>>,
+    /// What another app gave to open.
+    shared: watch::Sender<Option<String>>,
     downloads: Mutex<HashMap<EpisodeId, AbortHandle>>,
     slots: Arc<Semaphore>,
+    on_wifi: AtomicBool,
 }
 
 impl PartialEq for Engine {
@@ -154,11 +163,16 @@ impl Engine {
             notices: broadcast::Sender::new(16),
             news: Mutex::default(),
             chapters_asked: Mutex::default(),
+            shared: watch::Sender::default(),
             downloads: Mutex::default(),
             slots: Arc::new(Semaphore::new(DOWNLOADS_AT_ONCE)),
+            on_wifi: AtomicBool::new(system::on_wifi()),
         }));
         for id in engine.library().pending_downloads() {
             engine.spawn_download(id);
+        }
+        if engine.on_wifi() {
+            engine.resume_waiting();
         }
         Ok(engine)
     }
@@ -205,6 +219,17 @@ impl Engine {
         self.0.notices.subscribe()
     }
 
+    pub fn shared(&self) -> watch::Receiver<Option<String>> {
+        self.0.shared.subscribe()
+    }
+
+    /// Opens an address, or looks for what was given.
+    #[cfg(any(test, target_os = "android"))]
+    pub fn open_shared(&self, text: &str) {
+        let text = address_in(text).unwrap_or(text).trim();
+        self.0.shared.send_replace(Some(text.to_owned()));
+    }
+
     fn changed(&self) {
         self.0.changes.send_modify(|n| *n += 1);
     }
@@ -234,6 +259,14 @@ impl Engine {
         self.change(|library| {
             library.set_played(id, played)?;
             drop_played(library, id);
+            Ok(())
+        });
+    }
+
+    pub fn set_all_played(&self, ids: &[EpisodeId], played: bool) {
+        self.change(|library| {
+            library.set_all_played(ids, played)?;
+            ids.iter().for_each(|id| drop_played(library, *id));
             Ok(())
         });
     }
@@ -973,19 +1006,68 @@ impl Engine {
         self.spawn_download(id);
     }
 
+    /// Downloads an episode once there is Wi-Fi, and only on it.
+    pub fn download_on_wifi(&self, id: EpisodeId) {
+        self.stop_download(id);
+        self.change(|library| library.queue_download(id));
+        if self.on_wifi() {
+            self.resume_waiting();
+        }
+    }
+
+    pub fn on_wifi(&self) -> bool {
+        self.0.on_wifi.load(Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub fn network_changed(&self, on_wifi: bool) {
+        if self.0.on_wifi.swap(on_wifi, Ordering::SeqCst) == on_wifi {
+            return;
+        }
+        if on_wifi {
+            self.resume_waiting();
+            return;
+        }
+        for id in self.library().pending_downloads() {
+            if self.library().hold_download(id) {
+                self.stop_download(id);
+            }
+        }
+        self.changed();
+    }
+
+    fn resume_waiting(&self) {
+        for id in self.library().resume_waiting_downloads() {
+            self.spawn_download(id);
+        }
+        self.changed();
+    }
+
+    /// Blocks until no download is under way.
+    #[cfg(target_os = "android")]
+    pub fn finish_downloads(&self) {
+        while !self.library().pending_downloads().is_empty() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
     /// Cancels a download or deletes what it left.
     pub fn remove_download(&self, id: EpisodeId) {
         self.change(|_| self.drop_download(id));
     }
 
     fn drop_download(&self, id: EpisodeId) -> Result<()> {
+        self.stop_download(id);
+        self.library().remove_download(id)
+    }
+
+    fn stop_download(&self, id: EpisodeId) {
         if let Some(task) = self.0.downloads.lock().unwrap().remove(&id) {
             task.abort();
         }
         self.0.progress.send_modify(|p| {
             p.remove(&id);
         });
-        self.library().remove_download(id)
     }
 
     fn spawn_download(&self, id: EpisodeId) {
@@ -1024,6 +1106,11 @@ impl Engine {
         });
         let (detail, ok) = match outcome {
             Ok(size) => (crate::fmt::bytes(size), true),
+            Err(_) if !self.on_wifi() && self.library().hold_download(id) => {
+                self.stop_download(id);
+                self.changed();
+                return;
+            }
             Err(reason) => {
                 self.library().fail_download(id, reason.clone());
                 (reason, false)

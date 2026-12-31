@@ -95,6 +95,20 @@ pub fn is_address(input: &str) -> bool {
         || (input.contains('.') && !input.contains(char::is_whitespace) && !input.ends_with('.'))
 }
 
+/// The address in what another app shares, which can come with a title.
+#[cfg(any(test, target_os = "android"))]
+pub fn address_in(text: &str) -> Option<&str> {
+    let starts = [
+        "https://", "http://", "feed:", "itpc:", "pcast:", "podcast:", "nostr:",
+    ];
+    let mut words = text.split_whitespace();
+    let found = words.find(|word| {
+        let word = word.to_ascii_lowercase();
+        starts.iter().any(|start| word.starts_with(start))
+    });
+    found.or_else(|| Some(text.trim()).filter(|text| is_address(text)))
+}
+
 /// An episode that can be had without the rest of its podcast.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Single {
@@ -249,6 +263,17 @@ mod tests {
         ] {
             assert!(is_address(input), "{input}");
             assert_eq!(Source::parse(input).unwrap(), rss(url), "{input}");
+        }
+        for (text, address) in [
+            (
+                "A video\nhttps://youtu.be/x?si=y",
+                Some("https://youtu.be/x?si=y"),
+            ),
+            ("feed://a.com/feed", Some("feed://a.com/feed")),
+            (" npub1abc ", Some("npub1abc")),
+            ("Planet Money", None),
+        ] {
+            assert_eq!(address_in(text), address);
         }
         assert!(!is_address("planet money") && !is_address("Mr. Robot"));
         for input in ["", "ftp://a.com/feed", "not an address"] {

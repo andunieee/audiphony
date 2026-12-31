@@ -134,9 +134,74 @@ pub fn html_to_text(html: &str) -> String {
     text
 }
 
+/// Splits a text at the times in it, like `1:02:03`, which come with their milliseconds.
+pub fn split_times(text: &str) -> Vec<(&str, Option<u64>)> {
+    let is_part = |c: char| c.is_ascii_digit() || c == ':';
+    let mut pieces = vec![];
+    let (mut done, mut at) = (0, 0);
+    while let Some(start) = text[at..].find(is_part).map(|i| at + i) {
+        let rest = &text[start..];
+        let end = start + rest.find(|c| !is_part(c)).unwrap_or(rest.len());
+        let time = text[start..end].trim_end_matches(':');
+        at = end;
+        let before = text[..start].chars().next_back();
+        let after = text[end..].trim_start().get(..2).unwrap_or("");
+        let is_hour = ["am", "pm"].iter().any(|m| after.eq_ignore_ascii_case(m));
+        let is_apart = before.is_none_or(|c| !c.is_alphanumeric() && !".,-+/".contains(c));
+        let Some(ms) = time_ms(time).filter(|_| is_apart && !is_hour) else {
+            continue;
+        };
+        if done < start {
+            pieces.push((&text[done..start], None));
+        }
+        pieces.push((time, Some(ms)));
+        done = start + time.len();
+    }
+    if done < text.len() {
+        pieces.push((&text[done..], None));
+    }
+    pieces
+}
+
+fn time_ms(time: &str) -> Option<u64> {
+    let parts: Vec<_> = time.split(':').collect();
+    let (first, rest) = parts.split_first()?;
+    if !(1..=2).contains(&rest.len()) || !(1..=3).contains(&first.len()) {
+        return None;
+    }
+    let mut secs: u64 = first.parse().ok()?;
+    for part in rest {
+        let part = part
+            .parse::<u64>()
+            .ok()
+            .filter(|n| part.len() == 2 && *n < 60);
+        secs = secs * 60 + part?;
+    }
+    Some(secs * 1000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_times() {
+        let times = |text| -> Vec<_> {
+            let pieces = split_times(text);
+            assert_eq!(pieces.iter().map(|(t, _)| *t).collect::<String>(), text);
+            pieces.into_iter().filter_map(|(_, ms)| ms).collect()
+        };
+        assert_eq!(
+            times("0:00 Hello\n(1:02:03) é 75:30: more"),
+            [0, 3_723_000, 4_530_000]
+        );
+        assert_eq!(times("[12:34]–12:40"), [754_000, 760_000]);
+        assert_eq!(
+            times("at 10:30 am, 9:15PM, 1:2, 3:75, a1:23, 1:2:3:4, 2024-01"),
+            [0; 0]
+        );
+        assert_eq!(times(""), [0; 0]);
+    }
 
     #[test]
     fn formats() {

@@ -3,9 +3,11 @@ use std::path::PathBuf;
 use freya::{icons::lucide, prelude::*, router::*};
 
 use crate::{
+    downloads::DownloadState,
     engine::{Engine, Notice},
     player::{Command, PlayerState, Status},
     screens::*,
+    store::EpisodeId,
     ui::*,
 };
 
@@ -85,6 +87,12 @@ pub fn use_app(engine: Engine) {
     use_provide_context(move || Playing(playing));
     use_provide_context(move || Current(current));
     use_provide_context(move || Wide(wide));
+    let asking = use_state(Vec::new);
+    use_provide_context(move || Asking(asking));
+    let picked = use_state(Vec::new);
+    use_provide_context(move || Picked(picked));
+    let shared = use_state(|| None);
+    use_provide_context(move || Shared(shared));
     use_hook(|| {
         follow(engine.changes(), refresh);
         follow(engine.refreshing(), refreshing);
@@ -208,7 +216,30 @@ impl Component for Shell {
         let mut wide_state = use_consume::<Wide>().0;
         let wide = wide_state();
         let route = use_route::<Route>();
+        let mut asking = use_consume::<Asking>().0;
+        let mut picked = use_consume::<Picked>().0;
+        use_side_effect_with_deps(&route, move |_| {
+            if !picked.peek().is_empty() {
+                picked.set(vec![]);
+            }
+        });
         let engine = use_engine();
+        let mut to_open = use_consume::<Shared>().0;
+        use_hook(|| {
+            let mut shared = engine.shared();
+            spawn(async move {
+                loop {
+                    let text = shared.borrow_and_update().clone();
+                    if text.is_some() {
+                        to_open.set(text);
+                        open(Route::Add);
+                    }
+                    if shared.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+        });
         let (current, status) = *use_consume::<Current>().0.read();
         let playing = current.is_some();
         let running = matches!(status, Status::Playing | Status::Loading);
@@ -235,6 +266,7 @@ impl Component for Shell {
             .theme_background()
             .theme_color()
             .padding((insets.top, insets.right, insets.bottom, insets.left))
+            .child(DownloadDialog)
             .on_sized(move |e: Event<SizedEventData>| {
                 wide_state.set_if_modified(e.area.width() >= SIDEBAR_FROM)
             })
@@ -244,6 +276,12 @@ impl Component for Shell {
                 };
                 // A native activity gets the media keys before the media session does.
                 let command = match key {
+                    NamedKey::BrowserBack if !asking.peek().is_empty() => {
+                        return asking.set(vec![]);
+                    }
+                    NamedKey::BrowserBack | NamedKey::Escape if !picked.peek().is_empty() => {
+                        return picked.set(vec![]);
+                    }
                     NamedKey::BrowserBack => return back(),
                     NamedKey::MediaPlayPause | NamedKey::HeadsetHook => Command::Toggle,
                     NamedKey::MediaPlay if !running => Command::Toggle,
@@ -450,6 +488,63 @@ impl Component for PlayerBar {
             }))
             .child(speed_button(&engine, &player))
             .child(rect().width(Size::flex(1.2)).child(SeekBar))
+    }
+}
+
+/// Asks whether to download now or on Wi-Fi.
+#[derive(PartialEq)]
+struct DownloadDialog;
+
+impl Component for DownloadDialog {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let mut asking = use_consume::<Asking>().0;
+        let ids = asking.read().clone();
+        let waiting = ids.iter().all(|id| {
+            let download = engine.library().download(*id);
+            download.is_some_and(|d| d.state == DownloadState::Waiting)
+        });
+        let button = |text: &str, primary: bool, act: fn(&Engine, EpisodeId)| {
+            let (engine, ids) = (engine.clone(), ids.clone());
+            text_button(text, primary, move || {
+                asking.set(vec![]);
+                ids.iter().for_each(|id| engine.act(*id, act));
+            })
+        };
+        Popup::new()
+            .width(Size::px(320.))
+            .background(colors.surface)
+            .color(colors.text)
+            .on_close_request(move |_| asking.set(vec![]))
+            .maybe(!ids.is_empty(), |popup| {
+                let (title, text, other) = if waiting {
+                    (
+                        "Queued for Wi-Fi",
+                        "The download starts once you are on Wi-Fi.",
+                        button("Cancel", false, |engine, id| engine.remove_download(id)),
+                    )
+                } else {
+                    (
+                        "Not on Wi-Fi",
+                        "Download now anyway, or once you are on Wi-Fi?",
+                        button("Queue for Wi-Fi", false, |engine, id| {
+                            engine.download_on_wifi(id)
+                        }),
+                    )
+                };
+                popup
+                    .child(PopupTitle::new(title.to_owned()))
+                    .child(
+                        PopupContent::new()
+                            .child(label().font_size(14.).color(colors.dim).text(text)),
+                    )
+                    .child(PopupButtons::new().child(other).child(button(
+                        "Download now",
+                        true,
+                        |engine, id| engine.download(id),
+                    )))
+            })
     }
 }
 
