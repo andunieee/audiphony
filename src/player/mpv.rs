@@ -189,10 +189,6 @@ impl Mpv {
 }
 
 impl Backend for Mpv {
-    fn announce(&self, _: u64, _: Track) {
-        self.stop();
-    }
-
     fn load(&self, ticket: u64, track: Track) {
         {
             let mut clock = self.clock.lock().unwrap();

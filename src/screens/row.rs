@@ -10,7 +10,7 @@ use crate::{
     engine::Engine,
     fmt, icons,
     library::EpisodeView,
-    player::Status,
+    player::{Command, Status},
     previews::is_preview,
     store::{EpisodeId, PodcastId},
     ui::*,
@@ -437,7 +437,6 @@ struct EpisodeRow {
 impl Component for EpisodeRow {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        let play = use_play();
         let colors = colors();
         let wide = use_wide();
         let id = self.view.episode.id;
@@ -656,7 +655,7 @@ impl Component for EpisodeRow {
                 e.prevent_default();
                 if by.abs() >= ENOUGH {
                     let action = if by > 0. { swipe.right } else { swipe.left };
-                    perform(action, &swiped, &swiper, &play, asking, picking);
+                    perform(action, &swiped, &swiper, asking, picking);
                 }
             })
             .on_touch_cancel(move |_| {
@@ -883,7 +882,7 @@ pub struct PlayButton {
 
 impl Component for PlayButton {
     fn render(&self) -> impl IntoElement {
-        let play = use_play();
+        let engine = use_engine();
         let size = self.size;
         let (current, status) = *use_consume::<Current>().0.read();
         let id = self.id;
@@ -895,11 +894,13 @@ impl Component for PlayButton {
             icons::play()
         };
         round_button(glyph, size, accent(), accent().with_a(30), move || {
-            if is_current {
-                play.toggle()
-            } else {
-                play.start(id, None)
-            }
+            engine.act(id, move |engine, id| {
+                engine.player().send(if is_current {
+                    Command::Toggle
+                } else {
+                    Command::Play(id)
+                })
+            })
         })
     }
 }

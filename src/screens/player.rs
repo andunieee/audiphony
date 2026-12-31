@@ -18,7 +18,6 @@ pub struct PlayerScreen;
 impl Component for PlayerScreen {
     fn render(&self) -> impl IntoElement {
         let engine = use_library();
-        let play = use_play();
         let colors = colors();
         let mut timing = use_state(|| false);
         let mut area = use_state(|| (0f32, 0f32));
@@ -35,6 +34,7 @@ impl Component for PlayerScreen {
         let (width, height) = area();
         let beside = height < LOW && width > height;
 
+        let toggler = engine.clone();
         let side = space().0.min(space().1).floor();
         let picture = rect()
             .key("picture")
@@ -46,7 +46,7 @@ impl Component for PlayerScreen {
                 el.child(
                     rect()
                         .cursor(CursorIcon::Pointer)
-                        .on_press(move |_| play.toggle())
+                        .on_press(move |_| toggler.player().send(Command::Toggle))
                         .child(cover(&engine, now.cover.as_deref(), side)),
                 )
             });
@@ -100,7 +100,7 @@ impl Component for PlayerScreen {
                 back: true,
                 size: 52.,
             })
-            .child(ToggleButton { size: 68. })
+            .child(play_button(&engine, &player, 68.))
             .child(SkipButton {
                 back: false,
                 size: 52.,

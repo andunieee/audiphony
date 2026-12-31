@@ -247,11 +247,10 @@ fn streams_and_plays_a_file() {
         .unwrap();
     assert!(made.success());
     let server = Server::start();
-    server.serve_feed(&["one", "two", "three"]);
+    server.serve_feed(&["one", "two"]);
     let tone = std::fs::read(mp3).unwrap();
     server.serve("/one.mp3", "audio/mpeg", tone.clone());
-    server.serve("/two.mp3", "audio/mpeg", tone.clone());
-    server.serve("/three.mp3", "audio/mpeg", tone);
+    server.serve("/two.mp3", "audio/mpeg", tone);
 
     let engine = Engine::start(&dir).unwrap();
     let rt = Runtime::new().unwrap();
@@ -259,7 +258,7 @@ fn streams_and_plays_a_file() {
         .block_on(engine.subscribe(format!("{}/feed", server.url)))
         .unwrap();
     let episodes = engine.library().episodes_of(id).unwrap();
-    let [one, two, three] = [0, 1, 2].map(|i| episodes[i].episode.id);
+    let (one, two) = (episodes[0].episode.id, episodes[1].episode.id);
     engine.download(two);
     wait("the download", || {
         let download = engine.library().download(two).unwrap();
@@ -271,23 +270,12 @@ fn streams_and_plays_a_file() {
     });
 
     let state = engine.player().state();
-    engine.player().send(Command::Play(three));
-    wait("the download to play", || {
-        let state = state.borrow();
-        let is_three = state.now.as_ref().is_some_and(|n| n.episode == three);
-        is_three && state.status == Status::Playing
-    });
-    assert!(!state.borrow().streaming);
-    let download = engine.library().download(three).unwrap();
-    assert_eq!(download.state, DownloadState::Done);
     let playing = |id| {
         let state = state.borrow();
         state.status == Status::Playing && state.now.as_ref().is_some_and(|n| n.episode == id)
     };
-    engine.player().send(Command::Stream(one));
+    engine.player().send(Command::Play(one));
     wait("the stream", || playing(one));
-    assert!(state.borrow().streaming);
-    assert!(engine.library().download(one).is_none());
     wait("the stream to advance", || {
         state.borrow().position_ms > 1_500
     });

@@ -322,37 +322,62 @@ fn asks_before_downloading_without_wifi() {
     press(&mut runner, "Cancel");
     settle(&mut runner, "cancelled.png");
     assert_eq!(state(), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
 
-    let shows = |runner: &freya_testing::TestingRunner, text: &str| {
-        let found = runner.find(|_, element| {
-            let label = Label::try_downcast(element)?;
-            (label.text == text).then_some(())
-        });
-        found.is_some()
+#[test]
+fn asks_before_streaming_without_wifi() {
+    let dir = std::env::temp_dir().join(format!("audiphony-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let podcast = fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    engine.network_changed(false);
+    let ids: Vec<_> = engine.library().episodes_of(podcast).unwrap();
+    let ids: Vec<_> = ids.iter().map(|view| view.episode.id).take(3).collect();
+    for id in engine.library().queue_ids() {
+        engine.library().unqueue(id).unwrap();
+    }
+    engine.library().enqueue_all(&ids).unwrap();
+    engine.library().start_download(ids[2]).unwrap();
+    engine.library().finish_download(ids[2], "mp3").unwrap();
+    let ui = engine.clone();
+    let app = move || {
+        use_init_theme(|| theme(true));
+        use_app(ui.clone());
+        Router::<Route>::new(RouterConfig::default).into_element()
     };
-    let play = (332., 226.);
-    tap(&mut runner, play);
-    settle(&mut runner, "play.png");
-    assert!(shows(&runner, "Download now") && shows(&runner, "Stream"));
-    assert!(
-        engine
-            .player()
-            .state()
-            .borrow()
-            .now
-            .as_ref()
-            .unwrap()
-            .episode
-            != episode
-    );
-    let as_page = |episode: &mut Episode| episode.audio[0].is_page = true;
-    engine.change(|library| library.change_episode(episode, as_page));
-    settle(&mut runner, "play-video.png");
-    assert!(shows(&runner, "Download now") && !shows(&runner, "Stream"));
-    press(&mut runner, "Cancel");
-    settle(&mut runner, "play-cancelled.png");
-    assert!(!shows(&runner, "Download now"));
-    assert_eq!(state(), None);
+    let (mut runner, _) =
+        freya_testing::TestingRunner::new(app, Size2D::new(360., 760.), |_| {}, 1.);
+    let settle = |runner: &mut freya_testing::TestingRunner| {
+        runner.sync_and_update();
+        runner.poll(Duration::from_millis(10), Duration::from_millis(500));
+        runner.sync_and_update();
+    };
+    let find = |runner: &freya_testing::TestingRunner, text: &str| {
+        runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then(|| node.layout().area)
+        })
+    };
+    engine.player().send(crate::player::Command::Play(ids[0]));
+    settle(&mut runner);
+    if let Some(dir) = std::env::var_os("WIFI_SHOTS") {
+        runner.render_to_file(PathBuf::from(dir).join("stream.png"));
+    }
+    for text in ["Skip", "Stream", "Cancel"] {
+        let area = find(&runner, text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(
+            area.min_x() >= 20. && area.max_x() <= 340.,
+            "{text}: {area:?}"
+        );
+    }
+    let at = find(&runner, "Cancel").unwrap().center();
+    let at = (f64::from(at.x), f64::from(at.y));
+    runner.press_touch_at(at);
+    runner.release_touch_at(at);
+    settle(&mut runner);
+    assert_eq!(engine.player().state().borrow().asking, None);
+    assert!(find(&runner, "Skip").is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

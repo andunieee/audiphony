@@ -26,11 +26,6 @@ fn tell(command: Command) {
 pub struct Service;
 
 impl Backend for Service {
-    /// Without a source `PlaybackService` waits for one.
-    fn announce(&self, ticket: u64, track: Track) {
-        self.load(ticket, track);
-    }
-
     fn load(&self, ticket: u64, track: Track) {
         let cover = track.cover.unwrap_or_default();
         with_app(|env, app| {

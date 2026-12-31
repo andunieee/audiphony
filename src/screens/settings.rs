@@ -68,12 +68,6 @@ impl Component for SettingsScreen {
             )
             .into_element(),
             setting(
-                "Play without downloading",
-                "Streams what is not downloaded, except YouTube",
-                toggle(settings.stream, set(&engine, |s, on| s.stream = on)),
-            )
-            .into_element(),
-            setting(
                 "Delete downloads once played",
                 if settings.favorite_episodes {
                     "Favorites are kept"

@@ -52,6 +52,11 @@ impl EpisodeView {
         audio.any(|audio| audio.url.starts_with("http") && !audio.is_page)
     }
 
+    /// Whether it cannot be played before it is downloaded.
+    pub fn needs_download(&self) -> bool {
+        !self.is_local() && !self.can_stream() && !self.is_downloaded()
+    }
+
     pub fn is_downloaded(&self) -> bool {
         (self.download.as_ref()).is_some_and(|d| d.state == DownloadState::Done)
     }
@@ -658,14 +663,30 @@ impl Library {
     }
 
     /// What plays after the current episode, which stays in the queue until it ends.
+    /// Passes over what has to be downloaded first.
     pub fn next_in_queue(&self) -> Result<Option<EpisodeId>> {
         let after = self.state.read(|s| s.queue[next_place(s)..].to_vec());
-        if self.settings().unqueue_played {
-            return Ok(after.first().copied());
-        }
-        for id in after {
-            if self.db.episodes().get(id)?.is_some_and(|e| !e.played) {
-                return Ok(Some(id));
+        self.first_playable(&after, |view| !view.needs_download())
+    }
+
+    /// The next after `id` in the queue that needs no network.
+    pub fn next_offline(&self, id: EpisodeId) -> Result<Option<EpisodeId>> {
+        let queue = self.queue_ids();
+        let after = queue.iter().position(|queued| *queued == id);
+        let after = after.map_or(&[][..], |at| &queue[at + 1..]);
+        self.first_playable(after, |view| view.is_local() || view.is_downloaded())
+    }
+
+    fn first_playable(
+        &self,
+        ids: &[EpisodeId],
+        fits: impl Fn(&EpisodeView) -> bool,
+    ) -> Result<Option<EpisodeId>> {
+        let any = self.settings().unqueue_played;
+        for id in ids {
+            let view = self.episode(*id)?;
+            if view.is_some_and(|v| (any || !v.episode.played) && fits(&v)) {
+                return Ok(Some(*id));
             }
         }
         Ok(None)

@@ -6,6 +6,7 @@ use crate::{
     engine::Engine,
     icons,
     library::EpisodeView,
+    player::Command,
     state::{Swipe, SwipeAction, Swipes},
     store::EpisodeId,
     ui::*,
@@ -127,7 +128,6 @@ pub fn perform(
     action: SwipeAction,
     view: &EpisodeView,
     engine: &Engine,
-    play: &Play,
     asking: State<Vec<EpisodeId>>,
     mut picking: State<Vec<EpisodeId>>,
 ) {
@@ -150,7 +150,10 @@ pub fn perform(
         SwipeAction::PlayLast => engine.act(id, |engine, id| {
             engine.change(|library| library.enqueue(id, false))
         }),
-        SwipeAction::Play => play.start(id, None),
+        SwipeAction::Play if view.needs_download() => {
+            engine.notice("It has to be downloaded first", true)
+        }
+        SwipeAction::Play => engine.act(id, |engine, id| engine.player().send(Command::Play(id))),
         SwipeAction::Download => match view.download.as_ref().map(|d| &d.state) {
             None | Some(DownloadState::Failed { .. }) => ask_to_download(engine, asking, &[id]),
             Some(_) => engine.remove_download(id),

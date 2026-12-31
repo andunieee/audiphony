@@ -4,7 +4,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -25,7 +25,7 @@ use tokio::{
 use crate::feed::address_in;
 use crate::{
     USER_AGENT, antennapod,
-    downloads::{DownloadState, tag_of},
+    downloads::tag_of,
     feed::{
         Feed, Fetched, Net, Reach, Single, Target, folder, opml, parse_chapters,
         search::{self, Found},
@@ -93,7 +93,7 @@ struct Inner {
     shared: watch::Sender<Option<String>>,
     downloads: Mutex<HashMap<EpisodeId, AbortHandle>>,
     slots: Arc<Semaphore>,
-    on_wifi: AtomicBool,
+    on_wifi: Arc<AtomicBool>,
 }
 
 impl PartialEq for Engine {
@@ -121,47 +121,46 @@ impl Engine {
                 .enable_all()
                 .build()?,
         ));
-        let engine = Self(Arc::new_cyclic(|inner: &Weak<Inner>| {
-            let player = Player::start(Surroundings {
-                library: library.clone(),
-                cover: Box::new({
-                    let covers = covers.clone();
-                    move |url| existing_cover(&covers, url)
-                }),
-                changed: Box::new({
-                    let changes = changes.clone();
-                    move || changes.send_modify(|n| *n += 1)
-                }),
-                played: Box::new({
-                    let library = library.clone();
-                    move |id| drop_played(&library, id)
-                }),
-                fetch: Box::new({
-                    let inner = inner.clone();
-                    move |id| inner.upgrade().is_some_and(|inner| Engine(inner).fetch(id))
-                }),
-            });
-            Inner {
-                rt,
-                library,
-                net,
-                covers,
-                previews,
-                looked_at: Previews::default(),
-                fetching: Mutex::default(),
-                last_search: Mutex::default(),
-                player,
-                changes,
-                progress: watch::Sender::default(),
-                refreshing: watch::Sender::new(false),
-                notices: broadcast::Sender::new(16),
-                news: Mutex::default(),
-                chapters_asked: Mutex::default(),
-                shared: watch::Sender::default(),
-                downloads: Mutex::default(),
-                slots: Arc::new(Semaphore::new(DOWNLOADS_AT_ONCE)),
-                on_wifi: AtomicBool::new(system::on_wifi()),
-            }
+        let on_wifi = Arc::new(AtomicBool::new(system::on_wifi()));
+        let player = Player::start(Surroundings {
+            library: library.clone(),
+            cover: Box::new({
+                let covers = covers.clone();
+                move |url| existing_cover(&covers, url)
+            }),
+            changed: Box::new({
+                let changes = changes.clone();
+                move || changes.send_modify(|n| *n += 1)
+            }),
+            played: Box::new({
+                let library = library.clone();
+                move |id| drop_played(&library, id)
+            }),
+            on_wifi: Box::new({
+                let on_wifi = on_wifi.clone();
+                move || on_wifi.load(Ordering::SeqCst)
+            }),
+        });
+        let engine = Self(Arc::new(Inner {
+            rt,
+            library,
+            net,
+            covers,
+            previews,
+            looked_at: Previews::default(),
+            fetching: Mutex::default(),
+            last_search: Mutex::default(),
+            player,
+            changes,
+            progress: watch::Sender::default(),
+            refreshing: watch::Sender::new(false),
+            notices: broadcast::Sender::new(16),
+            news: Mutex::default(),
+            chapters_asked: Mutex::default(),
+            shared: watch::Sender::default(),
+            downloads: Mutex::default(),
+            slots: Arc::new(Semaphore::new(DOWNLOADS_AT_ONCE)),
+            on_wifi,
         }));
         for id in engine.library().pending_downloads() {
             engine.spawn_download(id);
@@ -1008,22 +1007,6 @@ impl Engine {
         self.spawn_download(id);
     }
 
-    /// Downloads an episode to play it, and gives whether it is coming.
-    fn fetch(&self, id: EpisodeId) -> bool {
-        match self.library().download(id) {
-            Some(d) if d.state == DownloadState::Pending => return true,
-            Some(d) if d.state == DownloadState::Done && d.file.is_file() => {
-                self.0.player.send(Command::Reload);
-                return true;
-            }
-            _ => {}
-        }
-        if self.on_wifi() {
-            self.download(id);
-        }
-        self.on_wifi()
-    }
-
     /// Downloads an episode once there is Wi-Fi, and only on it.
     pub fn download_on_wifi(&self, id: EpisodeId) {
         self.stop_download(id);
@@ -1044,7 +1027,6 @@ impl Engine {
         }
         if on_wifi {
             self.resume_waiting();
-            self.0.player.send(Command::Reload);
             return;
         }
         for id in self.library().pending_downloads() {
@@ -1052,7 +1034,6 @@ impl Engine {
                 self.stop_download(id);
             }
         }
-        self.0.player.send(Command::Reload);
         self.changed();
     }
 
@@ -1128,7 +1109,6 @@ impl Engine {
             Ok(size) => (crate::fmt::bytes(size), true),
             Err(_) if !self.on_wifi() && self.library().hold_download(id) => {
                 self.stop_download(id);
-                self.0.player.send(Command::Reload);
                 self.changed();
                 return;
             }
@@ -1140,6 +1120,7 @@ impl Engine {
         if self.library().download(id).is_some() {
             self.log(LogKind::Audio, view.episode.title, detail, ok);
             if ok {
+                self.0.player.send(Command::Reload);
                 self.load_chapters(id);
             }
         }
@@ -1147,7 +1128,6 @@ impl Engine {
         self.0.progress.send_modify(|p| {
             p.remove(&id);
         });
-        self.0.player.send(Command::Reload);
         self.changed();
     }
 

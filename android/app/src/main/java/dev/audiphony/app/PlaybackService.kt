@@ -60,7 +60,6 @@ private const val CONTROL_FORWARD = 4
 private const val CONTROL_SEEK_TO = 5
 
 private const val CLOCK_EVERY_MS = 1000L
-private const val WAIT_MS = 1_800_000L
 
 private const val ROOT = "root"
 private const val QUEUE = "queue"
@@ -188,9 +187,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
     private val clients = mutableSetOf<String>()
     private var wifiLock: WifiManager.WifiLock? = null
 
-    /** While the track downloads: no player keeps the phone awake then. */
-    private lateinit var waitLock: PowerManager.WakeLock
-
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -223,9 +219,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
         wifiLock = applicationContext.getSystemService(WifiManager::class.java)
             ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "audiphony:playback")
             ?.apply { setReferenceCounted(false) }
-        waitLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "audiphony:wait")
-            .apply { setReferenceCounted(false) }
         session = MediaSession(this, TAG)
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() {
@@ -331,11 +324,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
         cover = track.cover.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) }
         session.isActive = true
         notifyChildrenChanged(QUEUE)
-        if (track.source.isEmpty()) {
-            waitLock.acquire(WAIT_MS)
-            show()
-            return
-        }
         val new = MediaPlayer()
         player = new
         new.setAudioAttributes(attributes)
@@ -381,7 +369,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
             noisyRegistered = true
         }
         show()
-        if (waitLock.isHeld) waitLock.release()
     }
 
     private fun fail(track: Track, reason: String) {
@@ -392,7 +379,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
     }
 
     private fun applyPause() {
-        if (paused && waitLock.isHeld) waitLock.release()
         val player = player?.takeIf { prepared } ?: return show()
         if (paused) {
             if (player.isPlaying) player.pause()
@@ -563,7 +549,6 @@ class PlaybackService : MediaBrowserService(), AudioManager.OnAudioFocusChangeLi
         duration = -1
         audio.abandonAudioFocusRequest(focus)
         wifiLock?.takeIf { it.isHeld }?.release()
-        if (waitLock.isHeld) waitLock.release()
         if (noisyRegistered) {
             unregisterReceiver(noisy)
             noisyRegistered = false

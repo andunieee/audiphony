@@ -16,9 +16,8 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Search by name on Apple Podcasts, fyyd and nostr, or add by address
 - Look at a podcast and play its episodes without subscribing
 - Open single episodes: YouTube videos, `nevent` codes and [nostr web addresses](https://github.com/nostr-protocol/nips/pull/2406)
-- Episodes download when played, and the next in the queue before its turn; downloads resume
-- Streaming instead, for one episode or always, except for YouTube
-- On Android, downloads asked for without Wi-Fi can wait for it
+- Streaming, except for YouTube, and downloads that resume
+- On Android, downloads asked for without Wi-Fi can wait for it, and streaming without it asks first
 - Inbox, queue that you reorder by dragging, and every episode in tabs: downloads, history, started, played
 - Hold a skip button to choose how far it skips
 - Six colors to choose from, for the app and its icon on Android
