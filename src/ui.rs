@@ -1,9 +1,11 @@
-use freya::{icons::lucide, prelude::*, router::RouterContext};
+use std::time::Duration;
+
+use freya::{prelude::*, router::RouterContext};
 
 use crate::{
     app::Route,
     engine::{Engine, Progress},
-    fmt,
+    fmt, icons,
     player::{Command, PlayerState, Status},
     store::EpisodeId,
 };
@@ -130,10 +132,13 @@ pub fn loaded<T: Default>(result: anyhow::Result<T>) -> T {
 
 pub fn icon(bytes: Bytes, size: f32, color: Color) -> SvgViewer {
     SvgViewer::new(bytes)
-        .stroke(color)
+        .color(color)
         .width(Size::px(size))
         .height(Size::px(size))
 }
+
+/// How long to hold something for it to do something else.
+pub const HOLD: Duration = Duration::from_millis(450);
 
 pub fn round_button(
     glyph: Bytes,
@@ -205,7 +210,7 @@ pub fn cover(engine: &Engine, url: Option<&str>, size: f32) -> Element {
             .corner_radius(radius)
             .background(colors.raised)
             .center()
-            .child(icon(lucide::podcast(), size * 0.46, colors.dim))
+            .child(icon(icons::podcast(), size * 0.46, colors.dim))
             .into_element()
     };
     match engine.cover(url) {
@@ -239,7 +244,7 @@ pub fn header(title: impl Into<String>, back: bool, buttons: Vec<Element>) -> Re
         .content(Content::flex())
         .cross_align(Alignment::center())
         .maybe(back, |el| {
-            el.child(icon_button(lucide::arrow_left(), colors.text, || {
+            el.child(icon_button(icons::back(), colors.text, || {
                 let router = RouterContext::get();
                 if router.can_go_back() {
                     router.go_back();
@@ -462,14 +467,14 @@ fn stepper(text: String, less: u16, more: u16, on_change: impl Fn(u16) + Clone +
     rect()
         .horizontal()
         .cross_align(Alignment::center())
-        .child(step(lucide::minus(), less))
+        .child(step(icons::remove(), less))
         .child(
             rect()
                 .width(Size::px(70.))
                 .center()
                 .child(line(text, 17., colors.text).font_weight(FontWeight::BOLD)),
         )
-        .child(step(lucide::plus(), more))
+        .child(step(icons::add(), more))
 }
 
 fn titles(title: &str, detail: &str) -> Rect {
@@ -506,9 +511,9 @@ pub fn setting(title: &str, detail: &str, control: impl Into<Element>) -> Rect {
 
 pub fn play_button(engine: &Engine, player: &PlayerState, size: f32) -> Rect {
     let glyph = if player.running() {
-        lucide::pause()
+        icons::pause()
     } else {
-        lucide::play()
+        icons::play()
     };
     let engine = engine.clone();
     round_button(glyph, size, Color::WHITE, ACCENT, move || {
@@ -556,32 +561,125 @@ pub fn command_button(
     })
 }
 
-/// Skips back or forward by what the settings say, which it shows.
-pub fn skip_button(engine: &Engine, back: bool, size: f32) -> Rect {
-    let colors = colors();
-    let settings = engine.library().settings();
-    let (glyph, secs) = if back {
-        (lucide::rotate_ccw(), settings.back_secs)
-    } else {
-        (lucide::rotate_cw(), settings.forward_secs)
-    };
-    let engine = engine.clone();
-    rect()
-        .width(Size::px(size))
-        .height(Size::px(size))
-        .center()
-        .spacing(2.)
-        .cursor(CursorIcon::Pointer)
-        .on_press(move |e: Event<PressEventData>| {
-            e.stop_propagation();
-            engine.player().send(if back {
-                Command::Back
-            } else {
-                Command::Forward
+/// Skips back or forward by what the settings say, which it shows. Holding it opens them.
+#[derive(PartialEq)]
+pub struct SkipButton {
+    pub back: bool,
+    pub size: f32,
+}
+
+impl Component for SkipButton {
+    fn render(&self) -> impl IntoElement {
+        let engine = use_library();
+        let colors = colors();
+        let settings = engine.library().settings();
+        let (back, size) = (self.back, self.size);
+        let (glyph, secs) = if back {
+            (icons::skip_back(), settings.back_secs)
+        } else {
+            (icons::skip_ahead(), settings.forward_secs)
+        };
+        let mut holds = use_state(|| 0u32);
+        let mut holding = use_state(|| false);
+        let mut held = use_state(|| false);
+        rect()
+            .width(Size::px(size))
+            .height(Size::px(size))
+            .center()
+            .spacing(2.)
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_down(move |e: Event<PointerEventData>| {
+                held.set(false);
+                if !e.data().is_primary() {
+                    return;
+                }
+                holding.set(true);
+                let this = *holds.peek() + 1;
+                holds.set(this);
+                spawn(async move {
+                    async_io::Timer::after(HOLD).await;
+                    if *holding.peek() && *holds.peek() == this {
+                        holding.set(false);
+                        held.set(true);
+                        crate::app::open(Route::Settings);
+                    }
+                });
             })
-        })
-        .child(icon(glyph, size * 0.48, colors.text))
-        .child(line(secs.to_string(), 10., colors.dim))
+            .on_pointer_leave(move |_| holding.set_if_modified(false))
+            .on_capture_global_pointer_up(move |_| holding.set_if_modified(false))
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                if *held.peek() {
+                    return;
+                }
+                engine.player().send(if back {
+                    Command::Back
+                } else {
+                    Command::Forward
+                })
+            })
+            .child(icon(glyph, size * 0.48, colors.text))
+            .child(line(secs.to_string(), 10., colors.dim))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Piece {
+    Text(String),
+    Inline(Element),
+}
+
+/// Text to read, which a mouse selects and a finger scrolls.
+#[derive(PartialEq)]
+pub struct Prose {
+    pub pieces: Vec<Piece>,
+    pub size: f32,
+}
+
+impl Prose {
+    pub fn new(text: impl Into<String>, size: f32) -> Self {
+        Self {
+            pieces: vec![Piece::Text(text.into())],
+            size,
+        }
+    }
+}
+
+impl Component for Prose {
+    fn render(&self) -> impl IntoElement {
+        const LINE_HEIGHT: f32 = 1.45;
+        let mut has_mouse = use_state(|| false);
+        let pieces = self.pieces.iter().cloned();
+        let text = if has_mouse() {
+            let text = SelectableText::new()
+                .width(Size::fill())
+                .font_size(self.size)
+                .line_height(LINE_HEIGHT);
+            pieces
+                .fold(text, |text, piece| match piece {
+                    Piece::Text(piece) => text.span(piece),
+                    Piece::Inline(piece) => text.child(piece),
+                })
+                .into_element()
+        } else {
+            let text = paragraph()
+                .width(Size::fill())
+                .font_size(self.size)
+                .line_height(LINE_HEIGHT);
+            pieces
+                .fold(text, |text, piece| match piece {
+                    Piece::Text(piece) => text.span(piece),
+                    Piece::Inline(piece) => text.child(piece),
+                })
+                .into_element()
+        };
+        rect()
+            .width(Size::fill())
+            .on_pointer_enter(move |e: Event<PointerEventData>| {
+                has_mouse.set_if_modified(matches!(e.data(), PointerEventData::Mouse(_)));
+            })
+            .child(text)
+    }
 }
 
 /// The seekable position, with the times at its ends.
@@ -623,11 +721,11 @@ impl Component for SeekBar {
                         let engine = engine.clone();
                         // Seeks once the slider rests, not at every move.
                         spawn(async move {
-                            async_io::Timer::after(std::time::Duration::from_millis(250)).await;
+                            async_io::Timer::after(Duration::from_millis(250)).await;
                             if *moves.peek() == this {
                                 let ms = duration as f64 * percent / 100.;
                                 engine.player().send(Command::SeekTo(ms as u64));
-                                async_io::Timer::after(std::time::Duration::from_millis(100)).await;
+                                async_io::Timer::after(Duration::from_millis(100)).await;
                                 if *moves.peek() == this {
                                     dragged.set(None);
                                 }

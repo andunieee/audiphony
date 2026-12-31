@@ -696,21 +696,6 @@ impl Library {
         self.state.change(|s| s.queue.clear())
     }
 
-    /// How long the queue takes at the speeds of its podcasts.
-    pub fn queue_left_ms(&self) -> Result<u64> {
-        let mut left = 0;
-        let skips_played = !self.settings().unqueue_played;
-        for view in self.queue()? {
-            if skips_played && view.episode.played {
-                continue;
-            }
-            let ms = view.duration_ms.unwrap_or(0);
-            let speed = self.speed_of(view.episode.podcast)?.max(1);
-            left += ms.saturating_sub(view.episode.position_ms) * 100 / u64::from(speed);
-        }
-        Ok(left)
-    }
-
     pub fn unqueue(&self, id: EpisodeId) -> Result<()> {
         self.state
             .change(|s| s.queue.retain(|queued| *queued != id))
@@ -1342,8 +1327,6 @@ pub(crate) mod tests {
         assert_eq!(arrive(&["d"], Arrivals::Nowhere), ["Episode d"]);
         assert!(library.inbox().unwrap().is_empty());
         assert_eq!(guids(library.queue().unwrap()), ["b", "c"]);
-        library.set_speed(200).unwrap();
-        assert_eq!(library.queue_left_ms().unwrap(), 60_000);
         library.clear_queue().unwrap();
         assert!(library.queue().unwrap().is_empty());
     }

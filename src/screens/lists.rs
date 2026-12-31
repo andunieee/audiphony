@@ -1,4 +1,4 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::{
     pull::Pull,
@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     app::{Route, open},
-    fmt,
+    fmt, icons,
     library::EpisodeView,
     store::{LogEntry, LogKind},
     ui::*,
@@ -41,7 +41,7 @@ fn under(header: Rect, content: impl IntoElement) -> Rect {
 /// The settings have no tab in the bottom bar.
 pub fn settings_button(wide: bool) -> Option<Element> {
     (!wide).then(|| {
-        icon_button(lucide::settings(), colors().text, || open(Route::Settings)).into_element()
+        icon_button(icons::settings(), colors().text, || open(Route::Settings)).into_element()
     })
 }
 
@@ -57,7 +57,7 @@ impl Component for InboxScreen {
         if !episodes.is_empty() {
             let engine = engine.clone();
             buttons.push(
-                icon_button(lucide::check_check(), colors().text, move || {
+                icon_button(icons::check_all(), colors().text, move || {
                     engine.change(|library| library.see_all())
                 })
                 .into_element(),
@@ -87,8 +87,6 @@ impl Component for QueueScreen {
         let episodes = loaded(engine.library().queue());
         let mut buttons = vec![];
         if !episodes.is_empty() {
-            let left = fmt::length(loaded(engine.library().queue_left_ms()));
-            buttons.push(line(format!("{left} left"), 13., colors.dim).into_element());
             if clearing() {
                 let engine = engine.clone();
                 buttons.push(
@@ -100,9 +98,9 @@ impl Component for QueueScreen {
                 );
             }
             let glyph = if clearing() {
-                lucide::x()
+                icons::close()
             } else {
-                lucide::trash_2()
+                icons::trash()
             };
             buttons.push(icon_button(glyph, colors.text, move || clearing.toggle()).into_element());
         }
@@ -139,9 +137,9 @@ impl Component for LogScreen {
 fn log_row(entry: &LogEntry, height: f32) -> Rect {
     let colors = colors();
     let glyph = match (entry.ok, entry.kind) {
-        (false, _) => lucide::circle_alert(),
-        (true, LogKind::Feed) => lucide::rss(),
-        (true, LogKind::Audio) => lucide::download(),
+        (false, _) => icons::warning(),
+        (true, LogKind::Feed) => icons::rss(),
+        (true, LogKind::Audio) => icons::download(),
     };
     let color = if entry.ok { colors.dim } else { colors.error };
     rect()

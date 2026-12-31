@@ -1,6 +1,6 @@
 use std::{collections::HashSet, time::Duration};
 
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::pull::Scrolled;
 use super::swipe::{ENOUGH, Swiping, perform, shown, swipe_of};
@@ -8,7 +8,7 @@ use crate::{
     app::{Route, open},
     downloads::DownloadState,
     engine::Engine,
-    fmt,
+    fmt, icons,
     library::EpisodeView,
     player::{Command, Status},
     previews::is_preview,
@@ -23,7 +23,6 @@ const BUTTON: f32 = 32.;
 /// How close to the ends of the list a dragged row makes it scroll, and by how much at most.
 const EDGE: f64 = 70.;
 const EDGE_STEP: f64 = 14.;
-const HOLD: Duration = Duration::from_millis(450);
 /// How far a pointer can stray while it holds a row.
 const STRAY: f64 = 10.;
 const FRAME: Duration = Duration::from_millis(16);
@@ -299,7 +298,7 @@ fn handle(mut on_grab: impl FnMut(Event<PointerEventData>) + 'static) -> Rect {
                 on_grab(e);
             }
         })
-        .child(icon(lucide::grip_vertical(), 20., colors().dim))
+        .child(icon(icons::grip(), 20., colors().dim))
 }
 
 /// What to do with the picked episodes, over the end of the list.
@@ -354,7 +353,7 @@ impl Component for PickedBar {
                     .padding((0., 8.))
                     .corner_radius(14.)
                     .background(colors.raised)
-                    .child(icon_button(lucide::x(), colors.text, move || {
+                    .child(icon_button(icons::close(), colors.text, move || {
                         picking.set(vec![])
                     }))
                     .child(
@@ -369,9 +368,9 @@ impl Component for PickedBar {
                     )
                     .child(button(
                         if queued {
-                            lucide::list_x()
+                            icons::unqueue()
                         } else {
-                            lucide::list_plus()
+                            icons::enqueue()
                         },
                         Box::new(move |engine, ids| {
                             engine.change(|library| {
@@ -386,16 +385,16 @@ impl Component for PickedBar {
                     ))
                     .maybe(!missing.is_empty(), |el| {
                         el.child(button(
-                            lucide::download(),
+                            icons::download(),
                             Box::new(move |engine, ids| ask_to_download(engine, asking, ids)),
                             &missing,
                         ))
                     })
                     .child(button(
                         if hidden {
-                            lucide::eye()
+                            icons::eye()
                         } else {
-                            lucide::eye_off()
+                            icons::eye_off()
                         },
                         Box::new(move |engine, ids| {
                             engine.change(|library| library.set_hidden(ids, !hidden))
@@ -404,9 +403,9 @@ impl Component for PickedBar {
                     ))
                     .child(button(
                         if played {
-                            lucide::undo_2()
+                            icons::undo()
                         } else {
-                            lucide::check()
+                            icons::check()
                         },
                         Box::new(move |engine, ids| engine.set_all_played(ids, !played)),
                         &self.picked,
@@ -470,9 +469,9 @@ impl Component for EpisodeRow {
             None => buttons.clone().into_element(),
             Some(picked) => {
                 let (glyph, color) = if picked {
-                    (lucide::circle_check(), ACCENT)
+                    (icons::done(), ACCENT)
                 } else {
-                    (lucide::circle(), colors.dim)
+                    (icons::circle(), colors.dim)
                 };
                 rect()
                     .width(Size::px(BUTTON))
@@ -738,10 +737,10 @@ impl Component for Buttons {
         };
         let mut buttons = vec![];
         match self.kind {
-            ListKind::Queue => buttons.push(act(lucide::x(), |engine, id| {
+            ListKind::Queue => buttons.push(act(icons::close(), |engine, id| {
                 engine.change(|library| library.unqueue(id))
             })),
-            ListKind::Inbox => buttons.push(act(lucide::check(), |engine, id| {
+            ListKind::Inbox => buttons.push(act(icons::check(), |engine, id| {
                 engine.change(|library| library.see(id))
             })),
             _ => {}
@@ -765,9 +764,7 @@ impl Component for Buttons {
             );
         }
         if self.kind == ListKind::Downloads {
-            buttons.push(act(lucide::trash_2(), |engine, id| {
-                engine.remove_download(id)
-            }));
+            buttons.push(act(icons::trash(), |engine, id| engine.remove_download(id)));
         }
         buttons.push(PlayButton { id, size: BUTTON }.into_element());
         rect()
@@ -789,9 +786,9 @@ impl Component for QueueButton {
         let size = self.size;
         let (id, queued) = (self.view.episode.id, self.view.queued);
         let (glyph, color) = if queued {
-            (lucide::list_check(), ACCENT)
+            (icons::queued(), ACCENT)
         } else {
-            (lucide::list_plus(), colors().dim)
+            (icons::enqueue(), colors().dim)
         };
         round_button(glyph, size, color, Color::TRANSPARENT, move || {
             engine.act(id, move |engine, id| {
@@ -828,7 +825,7 @@ impl Component for DownloadButton {
         };
         match state {
             Some(DownloadState::Waiting) => round_button(
-                lucide::clock(),
+                icons::clock(),
                 size,
                 ACCENT,
                 Color::TRANSPARENT,
@@ -845,7 +842,7 @@ impl Component for DownloadButton {
                     .cross_align(Alignment::center())
                     .child(line(text, 12., ACCENT))
                     .child(round_button(
-                        lucide::x(),
+                        icons::close(),
                         size,
                         ACCENT,
                         Color::TRANSPARENT,
@@ -856,16 +853,16 @@ impl Component for DownloadButton {
                 .width(Size::px(size))
                 .height(Size::px(size))
                 .center()
-                .child(icon(lucide::circle_check(), 18., ACCENT)),
+                .child(icon(icons::done(), 18., ACCENT)),
             Some(DownloadState::Failed { .. }) => round_button(
-                lucide::circle_alert(),
+                icons::warning(),
                 size,
                 colors.error,
                 Color::TRANSPARENT,
                 download,
             ),
             None => round_button(
-                lucide::download(),
+                icons::download(),
                 size,
                 colors.dim,
                 Color::TRANSPARENT,
@@ -890,9 +887,9 @@ impl Component for PlayButton {
         let is_current = current == Some(id);
         let running = is_current && matches!(status, Status::Playing | Status::Loading);
         let glyph = if running {
-            lucide::pause()
+            icons::pause()
         } else {
-            lucide::play()
+            icons::play()
         };
         round_button(glyph, size, ACCENT, ACCENT.with_a(30), move || {
             engine.act(id, move |engine, id| {

@@ -1,9 +1,10 @@
-use freya::{clipboard::Clipboard, icons::lucide, prelude::*, router::RouterContext};
+use freya::{clipboard::Clipboard, prelude::*, router::RouterContext};
 
 use crate::{
     app::{Route, open},
     engine::Place,
     feed::{is_address, search::Found},
+    icons,
     store::Source,
     system,
     ui::*,
@@ -184,9 +185,9 @@ impl Component for FoundRow {
         let mark = if busy() {
             CircularLoader::new().size(20.).into_element()
         } else if have.is_some() {
-            icon(lucide::circle_check(), 22., ACCENT).into_element()
+            icon(icons::done(), 22., ACCENT).into_element()
         } else {
-            icon_button(lucide::circle_plus(), colors.text, move || {
+            icon_button(icons::add_circle(), colors.text, move || {
                 busy.set(true);
                 let (engine, url) = (adder.clone(), address.clone());
                 spawn(async move {

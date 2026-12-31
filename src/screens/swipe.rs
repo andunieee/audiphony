@@ -1,9 +1,10 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::row::{ListKind, ask_to_download};
 use crate::{
     downloads::DownloadState,
     engine::Engine,
+    icons,
     library::EpisodeView,
     player::Command,
     state::{Swipe, SwipeAction, Swipes},
@@ -98,28 +99,28 @@ pub fn shown(
 ) -> Option<(Bytes, &'static str)> {
     Some(match action {
         SwipeAction::Nothing => return None,
-        SwipeAction::Queue if view.queued => (lucide::list_x(), "Unqueue"),
-        SwipeAction::Queue => (lucide::list_plus(), "Queue"),
-        SwipeAction::PlayNext => (lucide::arrow_up_to_line(), "Play next"),
-        SwipeAction::PlayLast => (lucide::arrow_down_to_line(), "Play last"),
-        SwipeAction::Play => (lucide::play(), "Play"),
+        SwipeAction::Queue if view.queued => (icons::unqueue(), "Unqueue"),
+        SwipeAction::Queue => (icons::enqueue(), "Queue"),
+        SwipeAction::PlayNext => (icons::to_top(), "Play next"),
+        SwipeAction::PlayLast => (icons::to_end(), "Play last"),
+        SwipeAction::Play => (icons::play(), "Play"),
         SwipeAction::Download if view.is_local() => return None,
         SwipeAction::Download => match view.download.as_ref().map(|d| &d.state) {
-            None | Some(DownloadState::Failed { .. }) => (lucide::download(), "Download"),
-            Some(DownloadState::Done) => (lucide::trash_2(), "Delete"),
-            Some(_) => (lucide::x(), "Cancel"),
+            None | Some(DownloadState::Failed { .. }) => (icons::download(), "Download"),
+            Some(DownloadState::Done) => (icons::trash(), "Delete"),
+            Some(_) => (icons::close(), "Cancel"),
         },
-        SwipeAction::Played if view.episode.played => (lucide::undo_2(), "Unplayed"),
-        SwipeAction::Played => (lucide::check(), "Played"),
+        SwipeAction::Played if view.episode.played => (icons::undo(), "Unplayed"),
+        SwipeAction::Played => (icons::check(), "Played"),
         SwipeAction::Seen if view.episode.seen => return None,
-        SwipeAction::Seen => (lucide::check(), "Dismiss"),
+        SwipeAction::Seen => (icons::check(), "Dismiss"),
         SwipeAction::Favorite if !stars => return None,
-        SwipeAction::Favorite if view.episode.favorite => (lucide::star_off(), "Not favorite"),
-        SwipeAction::Favorite => (lucide::star(), "Favorite"),
+        SwipeAction::Favorite if view.episode.favorite => (icons::star_off(), "Not favorite"),
+        SwipeAction::Favorite => (icons::star(), "Favorite"),
         SwipeAction::Hide | SwipeAction::Select if !can_pick => return None,
-        SwipeAction::Hide if view.hidden => (lucide::eye(), "Unhide"),
-        SwipeAction::Hide => (lucide::eye_off(), "Hide"),
-        SwipeAction::Select => (lucide::list_checks(), "Select"),
+        SwipeAction::Hide if view.hidden => (icons::eye(), "Unhide"),
+        SwipeAction::Hide => (icons::eye_off(), "Hide"),
+        SwipeAction::Select => (icons::select(), "Select"),
     })
 }
 

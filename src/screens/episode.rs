@@ -1,4 +1,4 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::chapters::{Chapters, play_from};
 use super::row::{DownloadButton, PlayButton, QueueButton, summary};
@@ -6,7 +6,7 @@ use crate::{
     app::{Route, open},
     downloads::DownloadState,
     engine::Engine,
-    fmt,
+    fmt, icons,
     library::EpisodeView,
     previews::is_preview,
     store::{EpisodeId, NotesFormat},
@@ -83,7 +83,7 @@ impl Component for EpisodeScreen {
             })
             .maybe(stars, |el| {
                 el.child(icon_button(
-                    lucide::star(),
+                    icons::star(),
                     if favorite { ACCENT } else { colors.dim },
                     move || {
                         star.act(id, move |engine, id| {
@@ -148,29 +148,29 @@ impl Component for EpisodeScreen {
 }
 
 /// The notes, where pressing a time plays from it.
-fn shown_notes(engine: &Engine, view: &EpisodeView, notes: &str) -> SelectableText {
+fn shown_notes(engine: &Engine, view: &EpisodeView, notes: &str) -> Prose {
     let id = view.episode.id;
-    let text = SelectableText::new()
-        .width(Size::fill())
-        .font_size(15.)
-        .line_height(1.45);
-    let pieces = fmt::split_times(notes).into_iter();
-    pieces.fold(text, |text, (piece, ms)| {
+    let pieces = fmt::split_times(notes).into_iter().map(|(piece, ms)| {
         let ms = ms.filter(|ms| view.duration_ms.is_none_or(|all| *ms < all));
         let Some(ms) = ms else {
-            return text.span(piece.to_owned());
+            return Piece::Text(piece.to_owned());
         };
         let engine = engine.clone();
-        text.child(
+        Piece::Inline(
             rect()
                 .cursor(CursorIcon::Pointer)
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     play_from(&engine, id, ms);
                 })
-                .child(line(piece, 15., ACCENT)),
+                .child(line(piece, 15., ACCENT))
+                .into_element(),
         )
-    })
+    });
+    Prose {
+        pieces: pieces.collect(),
+        size: 15.,
+    }
 }
 
 /// The page of the episode, and a way to pass it on.

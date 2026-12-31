@@ -1,7 +1,7 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::row::finger;
-use crate::{store::PodcastId, ui::*};
+use crate::{icons, store::PodcastId, ui::*};
 
 /// How far to pull for it to refresh, and the farthest it goes.
 const ENOUGH: f64 = 60.;
@@ -59,7 +59,7 @@ impl Component for Pull {
                         .horizontal()
                         .cross_align(Alignment::center())
                         .spacing(8.)
-                        .child(icon(lucide::refresh_cw(), 16., color))
+                        .child(icon(icons::refresh(), 16., color))
                         .child(line(text, 13., color)),
                 )
             })

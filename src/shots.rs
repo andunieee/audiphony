@@ -813,3 +813,88 @@ fn episodes_are_in_tabs() {
     assert!(at(&runner, "Hidden").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn notes_scroll_and_skip_buttons_can_be_held() {
+    let dir = std::env::temp_dir().join(format!("audiphony-notes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = fill(&Library::open(&dir).unwrap()).unwrap();
+    let engine = Engine::start(&dir).unwrap();
+    let episode = engine.library().episodes_of(id).unwrap()[4].episode.id;
+    let start = |route: Route, height: f32| {
+        let ui = engine.clone();
+        let app = move || {
+            use_init_theme(|| theme(true));
+            use_app(ui.clone());
+            let route = route.clone();
+            Router::<Route>::new(move || RouterConfig::default().with_initial_path(route.clone()))
+                .into_element()
+        };
+        let size = Size2D::new(360., height);
+        let (mut runner, _) = freya_testing::TestingRunner::new(app, size, |_| {}, 1.);
+        runner.sync_and_update();
+        runner.sync_and_update();
+        runner
+    };
+    let place = |runner: &freya_testing::TestingRunner, text: &str| {
+        let found = runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then(|| node.layout().area.center())
+        });
+        found.map(|at| (f64::from(at.x), f64::from(at.y)))
+    };
+    let wait = |runner: &mut freya_testing::TestingRunner, ms: u64| {
+        runner.poll(Duration::from_millis(10), Duration::from_millis(ms));
+        runner.sync_and_update();
+    };
+
+    let mut runner = start(Route::Episode { id: episode.0 }, 800.);
+    let chapters = |runner: &freya_testing::TestingRunner| place(runner, "Chapters").unwrap().1;
+    let notes = 525.;
+    for x in [149., 150.] {
+        runner.move_cursor_to((x, notes));
+        wait(&mut runner, 50);
+    }
+    runner.press_at((150., notes));
+    wait(&mut runner, 50);
+    runner.move_cursor_to((150., notes + 40.));
+    wait(&mut runner, 50);
+    runner.release_at((150., notes + 40.));
+    wait(&mut runner, 50);
+    let selected = |runner: &freya_testing::TestingRunner| {
+        let found = runner.find(|_, element| {
+            Paragraph::try_downcast(element)
+                .filter(|text| text.highlights.iter().any(|(from, to)| from != to))
+        });
+        found.is_some()
+    };
+    assert!(selected(&runner));
+
+    let mut runner = start(Route::Episode { id: episode.0 }, 660.);
+    let before = chapters(&runner);
+    runner.press_touch_at((150., notes));
+    for i in 1..=6 {
+        runner.move_touch_to((150., notes - 15. * f64::from(i)));
+        runner.sync_and_update();
+    }
+    runner.release_touch_at((150., notes - 90.));
+    wait(&mut runner, 300);
+    let after = chapters(&runner);
+    assert!(after < before - 10., "from {before} to {after}");
+    assert!(!selected(&runner));
+
+    let mut runner = start(Route::Player, 760.);
+    let position = || engine.player().state().borrow().position_ms;
+    let started = position();
+    let forward = place(&runner, "30").unwrap();
+    runner.press_touch_at(forward);
+    runner.release_touch_at(forward);
+    wait_for(&mut runner, |_| position() == started + 30_000);
+    runner.press_touch_at(forward);
+    wait(&mut runner, 700);
+    runner.release_touch_at(forward);
+    wait(&mut runner, 100);
+    assert!(place(&runner, "Skip forward").is_some());
+    assert_eq!(position(), started + 30_000);
+    let _ = std::fs::remove_dir_all(dir);
+}

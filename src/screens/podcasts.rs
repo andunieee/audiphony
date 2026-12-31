@@ -1,7 +1,8 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use crate::{
     app::{Route, open},
+    icons,
     library::PodcastView,
     ui::*,
 };
@@ -21,7 +22,7 @@ impl Component for PodcastsScreen {
             searched.forget_search();
             open(Route::Add);
         };
-        let buttons = vec![icon_button(lucide::plus(), colors().text, add.clone()).into_element()];
+        let buttons = vec![icon_button(icons::add(), colors().text, add.clone()).into_element()];
         let content = if podcasts.is_empty() {
             rect()
                 .expanded()

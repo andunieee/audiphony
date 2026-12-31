@@ -1,4 +1,4 @@
-use freya::{icons::lucide, prelude::*, router::RouterContext};
+use freya::{prelude::*, router::RouterContext};
 
 use super::add::subscribed;
 use super::episodes::FindBar;
@@ -6,7 +6,7 @@ use super::pull::Pull;
 use super::row::{EpisodeList, ListKind, Older};
 use crate::{
     app::Route,
-    fmt,
+    fmt, icons,
     library::{Filters, arrange},
     previews::is_preview,
     store::{Arrivals, Podcast, PodcastId, Sort},
@@ -132,12 +132,12 @@ impl Component for PodcastScreen {
 
         let star = engine.clone();
         let favorite_button = icon_button(
-            lucide::star(),
+            icons::star(),
             if favorite { ACCENT } else { colors.text },
             move || star.change(|library| library.change_podcast(id, |p| p.favorite = !favorite)),
         );
         let find_button = icon_button(
-            lucide::search(),
+            icons::search(),
             if finding() { ACCENT } else { colors.text },
             move || {
                 finding.toggle();
@@ -147,11 +147,11 @@ impl Component for PodcastScreen {
         );
         let settings_button = icon_button(
             if about() {
-                lucide::x()
+                icons::close()
             } else if previewed {
-                lucide::info()
+                icons::info()
             } else {
-                lucide::settings_2()
+                icons::tune()
             },
             colors.text,
             move || about.toggle(),
@@ -389,15 +389,7 @@ fn information(podcast: &Podcast) -> Vec<Element> {
                 }))
             })
             .into_element(),
-        SelectableText::new()
-            .width(Size::fill())
-            .font_size(14.)
-            .span(fmt::html_to_text(&podcast.description))
-            .into_element(),
-        SelectableText::new()
-            .width(Size::fill())
-            .font_size(13.)
-            .span(podcast.source.address())
-            .into_element(),
+        Prose::new(fmt::html_to_text(&podcast.description), 14.).into_element(),
+        Prose::new(podcast.source.address(), 13.).into_element(),
     ]
 }

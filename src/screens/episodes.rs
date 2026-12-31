@@ -1,7 +1,8 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::row::{EpisodeList, ListKind};
 use crate::{
+    icons,
     library::{Filters, arrange},
     store::Sort,
     ui::*,
@@ -87,9 +88,7 @@ impl Component for FindBar {
             } else {
                 colors().text
             };
-            icon_button(lucide::sliders_horizontal(), color, move || {
-                folding.toggle()
-            })
+            icon_button(icons::filters(), color, move || folding.toggle())
         });
         let on_sort = self.on_sort.clone();
         rect()
@@ -121,7 +120,7 @@ impl Component for FindBar {
                     .spacing(8.)
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| on_sort.call(next))
-                    .child(icon(lucide::arrow_up_down(), 16., ACCENT))
+                    .child(icon(icons::sort(), 16., ACCENT))
                     .child(line(order, 13., ACCENT))
             }))
     }

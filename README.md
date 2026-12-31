@@ -19,6 +19,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Streaming, and downloads that resume
 - On Android, downloads asked for without Wi-Fi can wait for it
 - Inbox, queue that you reorder by dragging, and every episode in tabs: downloads, history, started, played
+- Hold a skip button to choose how far it skips
 - Pull the inbox or a podcast down to check for new episodes
 - Favorite podcasts come first, and episodes can be favorites too if you turn that on
 - Import everything from AntennaPod
@@ -108,3 +109,6 @@ The logo is `assets/logo.svg`; `packaging/icons.sh` makes the desktop icons from
 ## License
 
 [AGPL-3.0-or-later](LICENSE)
+
+The icons in `assets/icons` are from [Solar](https://www.figma.com/community/file/1166831539721848736) by 480 Design, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the one for skipping back is mirrored.

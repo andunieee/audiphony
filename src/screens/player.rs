@@ -1,10 +1,10 @@
-use freya::{icons::lucide, prelude::*};
+use freya::prelude::*;
 
 use super::chapters::Chapters;
 use crate::{
     app::{Route, open},
     engine::Engine,
-    fmt,
+    fmt, icons,
     player::{Command, Sleep},
     ui::*,
 };
@@ -67,13 +67,19 @@ impl Component for PlayerScreen {
             .horizontal()
             .cross_align(Alignment::center())
             .spacing(14.)
-            .child(command_button(&engine, lucide::square(), 44., || {
+            .child(command_button(&engine, icons::stop(), 44., || {
                 Command::Stop
             }))
-            .child(skip_button(&engine, true, 52.))
+            .child(SkipButton {
+                back: true,
+                size: 52.,
+            })
             .child(play_button(&engine, &player, 68.))
-            .child(skip_button(&engine, false, 52.))
-            .child(command_button(&engine, lucide::skip_forward(), 44., || {
+            .child(SkipButton {
+                back: false,
+                size: 52.,
+            })
+            .child(command_button(&engine, icons::next(), 44., || {
                 Command::Next
             }));
         let speeds = rect()

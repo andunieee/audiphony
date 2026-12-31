@@ -8,6 +8,7 @@ mod downloads;
 mod engine;
 mod feed;
 mod fmt;
+mod icons;
 mod insets;
 mod library;
 mod player;

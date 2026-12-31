@@ -21,7 +21,7 @@ name = "audiphony-antennapod"
 path = "src/antennapod/main.rs"
 
 [dependencies]
-freya = { version = "0.6.0-alpha.5", features = ["router", "icons-lucide", "engine"] }
+freya = { version = "0.6.0-alpha.5", features = ["router", "engine"] }
 freya-winit = "0.6.0-alpha.5"
 lofty = "0.26"
 orangedb = "0.4.0"

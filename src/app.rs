@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
-use freya::{icons::lucide, prelude::*, router::*};
+use freya::{prelude::*, router::*};
 
 use crate::{
     downloads::DownloadState,
     engine::{Engine, Notice},
+    icons,
     player::{Command, PlayerState, Status},
     screens::*,
     store::EpisodeId,
@@ -158,10 +159,10 @@ pub enum Route {
 }
 
 const TABS: [(Route, &str, fn() -> Bytes); 4] = [
-    (Route::Inbox, "Inbox", lucide::inbox),
-    (Route::Podcasts, "Podcasts", lucide::podcast),
-    (Route::Queue, "Queue", lucide::list_music),
-    (Route::Episodes, "Episodes", lucide::library),
+    (Route::Inbox, "Inbox", icons::inbox),
+    (Route::Podcasts, "Podcasts", icons::podcast),
+    (Route::Queue, "Queue", icons::queue),
+    (Route::Episodes, "Episodes", icons::episodes),
 ];
 
 impl Route {
@@ -357,7 +358,7 @@ fn sidebar(route: &Route, colors: &Colors) -> Rect {
                 .map(|(to, text, glyph)| row(to, text, glyph).into_element()),
         )
         .child(rect().height(Size::flex(1.)))
-        .child(row(Route::Settings, "Settings", lucide::settings))
+        .child(row(Route::Settings, "Settings", icons::settings))
 }
 
 fn dock(route: &Route, colors: &Colors) -> Rect {
@@ -479,10 +480,16 @@ impl Component for PlayerBar {
             .spacing(14.)
             .background(colors.surface)
             .child(now_playing(&engine, &player, &colors, 52.))
-            .child(skip_button(&engine, true, 42.))
+            .child(SkipButton {
+                back: true,
+                size: 42.,
+            })
             .child(play_button(&engine, &player, 46.))
-            .child(skip_button(&engine, false, 42.))
-            .child(command_button(&engine, lucide::skip_forward(), 38., || {
+            .child(SkipButton {
+                back: false,
+                size: 42.,
+            })
+            .child(command_button(&engine, icons::next(), 38., || {
                 Command::Next
             }))
             .child(speed_button(&engine, &player))
