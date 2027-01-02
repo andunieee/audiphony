@@ -20,6 +20,7 @@ mod state;
 mod store;
 mod system;
 mod ui;
+mod user_agent;
 
 pub use app::{app, start_engine};
 pub use engine::Engine;

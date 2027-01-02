@@ -16,6 +16,8 @@ struct Server {
     url: String,
     pages: Pages,
     ranges: Arc<Mutex<Vec<usize>>>,
+    /// The last user agent to ask for each path.
+    agents: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Server {
@@ -26,16 +28,22 @@ impl Server {
         let served = pages.clone();
         let ranges = Arc::<Mutex<Vec<usize>>>::default();
         let asked = ranges.clone();
+        let agents = Arc::<Mutex<HashMap<_, _>>>::default();
+        let seen = agents.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let request = lines.next().unwrap().unwrap();
+                let path = request.split(' ').nth(1).unwrap();
                 let (mut from, mut until, mut ranged) = (0, usize::MAX, false);
                 for line in lines {
                     let line = line.unwrap().to_lowercase();
                     if line.is_empty() {
                         break;
+                    }
+                    if let Some(agent) = line.strip_prefix("user-agent: ") {
+                        seen.lock().unwrap().insert(path.into(), agent.into());
                     }
                     if let Some(range) = line.strip_prefix("range: bytes=") {
                         let (start, end) = range.split_once('-').unwrap();
@@ -47,7 +55,6 @@ impl Server {
                         }
                     }
                 }
-                let path = request.split(' ').nth(1).unwrap();
                 let page = served.lock().unwrap().get(path).cloned();
                 let (status, (mime, body, cut)) = match page {
                     Some(page) if ranged => ("206 Partial Content", page),
@@ -66,7 +73,12 @@ impl Server {
                 let _ = stream.write_all(&body[from..end]);
             }
         });
-        Self { url, pages, ranges }
+        Self {
+            url,
+            pages,
+            ranges,
+            agents,
+        }
     }
 
     fn serve(&self, path: &str, mime: &str, body: impl Into<Vec<u8>>) {
@@ -160,6 +172,12 @@ fn subscribes_refreshes_and_downloads() {
     let file = file.unwrap().file;
     assert_eq!(std::fs::metadata(&file).unwrap().len(), 300_000);
     wait("the log", || engine.library().log().unwrap().len() == 3);
+    let agents = server.agents.lock().unwrap().clone();
+    assert_eq!(agents["/feed"], USER_AGENT.to_lowercase());
+    assert!(agents["/one.mp3"].chars().all(|c| c.is_ascii_lowercase()));
+    let device = engine.library().device().unwrap();
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(state.contains(&device.to_string()));
 
     engine.set_updates(id, false);
     server.serve_feed(&["one", "two", "off"]);

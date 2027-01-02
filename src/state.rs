@@ -72,6 +72,8 @@ pub struct State {
     pub queue: Vec<EpisodeId>,
     /// What the player was left at.
     pub current: Option<EpisodeId>,
+    /// A random number that tells this device from others.
+    pub device: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
     path::Path,
 };
 
@@ -139,6 +140,17 @@ impl Library {
 
     pub fn set_current(&self, current: Option<EpisodeId>) -> Result<()> {
         self.state.change(|s| s.current = current)
+    }
+
+    pub fn device(&self) -> Result<u64> {
+        if let Some(device) = self.state.read(|s| s.device) {
+            return Ok(device);
+        }
+        let random = RandomState::new().hash_one(now());
+        self.state.change(|s| {
+            s.device.get_or_insert(random);
+        })?;
+        Ok(self.state.read(|s| s.device).unwrap_or(random))
     }
 
     pub fn speed_of(&self, id: PodcastId) -> Result<u16> {

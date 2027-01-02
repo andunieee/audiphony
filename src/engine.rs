@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use jiff::{Timestamp, tz::TimeZone};
 use reqwest::{StatusCode, header};
 use tokio::{
     fs,
@@ -34,7 +35,7 @@ use crate::{
     player::{Command, Player, Surroundings},
     previews::{self, Preview, Previews, is_preview},
     store::*,
-    system,
+    system, user_agent,
 };
 
 const COVER_SIZE: u32 = 512;
@@ -1178,9 +1179,14 @@ impl Engine {
         piece: Option<u64>,
     ) -> Result<Option<String>> {
         let tag = tag_of(part);
+        let today = Timestamp::now()
+            .to_zoned_datetime(TimeZone::system())
+            .date();
+        let agent = user_agent::made_up(self.library().device()?, today);
         let ask = |from: u64, validator: Option<String>| {
-            let mut request =
-                (self.0.net.http.get(url)).header(header::ACCEPT_ENCODING, "identity");
+            let mut request = (self.0.net.http.get(url))
+                .header(header::ACCEPT_ENCODING, "identity")
+                .header(header::USER_AGENT, &agent);
             if from > 0 || piece.is_some() {
                 let end = piece.map_or(String::new(), |piece| (from + piece - 1).to_string());
                 request = request.header(header::RANGE, format!("bytes={from}-{end}"));
