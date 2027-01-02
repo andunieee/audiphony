@@ -10,6 +10,7 @@ use crate::{
     engine::Engine,
     feed::{Feed, FeedChapters, FeedEpisode},
     library::{Library, now},
+    player::Command,
     screens::NARROW_HEIGHT,
     state::{Swipe, SwipeAction},
     store::*,
@@ -78,7 +79,7 @@ fn fill(library: &Library) -> anyhow::Result<PodcastId> {
         library.start_download(episodes[i])?;
         let part = library.download(episodes[i]).unwrap().file;
         std::fs::File::create(part)?.set_len(size)?;
-        library.finish_download(episodes[i], "mp3")?;
+        library.finish_download(episodes[i], "mp3", None)?;
     }
     library.add_log(
         LogKind::Feed,
@@ -339,7 +340,10 @@ fn asks_before_streaming_without_wifi() {
     }
     engine.library().enqueue_all(&ids).unwrap();
     engine.library().start_download(ids[2]).unwrap();
-    engine.library().finish_download(ids[2], "mp3").unwrap();
+    engine
+        .library()
+        .finish_download(ids[2], "mp3", None)
+        .unwrap();
     let ui = engine.clone();
     let app = move || {
         use_init_theme(|| theme(true));
@@ -1086,5 +1090,74 @@ fn the_color_can_be_changed() {
         }
     }
     drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ads_are_marked_in_downloads() {
+    let dir = std::env::temp_dir().join(format!("audiphony-ads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = Library::open(&dir).unwrap();
+    let podcast = fill(&library).unwrap();
+    let episodes = library.episodes_of(podcast).unwrap();
+    let (streamed, id) = (episodes[0].episode.id, episodes[5].episode.id);
+    library.set_current(Some(id)).unwrap();
+    drop(library);
+    let engine = Engine::start(&dir).unwrap();
+    let start = |route: Route| {
+        let ui = engine.clone();
+        let app = move || {
+            use_init_theme(|| theme(true));
+            use_app(ui.clone());
+            let route = route.clone();
+            Router::<Route>::new(move || RouterConfig::default().with_initial_path(route.clone()))
+                .into_element()
+        };
+        let size = Size2D::new(360., 760.);
+        let (mut runner, _) = freya_testing::TestingRunner::new(app, size, |_| {}, 1.);
+        runner.sync_and_update();
+        runner.sync_and_update();
+        runner
+    };
+    let place = |runner: &freya_testing::TestingRunner, text: &str| {
+        runner.find(|node, element| {
+            let label = Label::try_downcast(element)?;
+            (label.text == text).then(|| node.layout().area.center())
+        })
+    };
+    let press = |runner: &mut freya_testing::TestingRunner, text: &str| {
+        let at = place(runner, text).unwrap_or_else(|| panic!("no {text}"));
+        let at = (f64::from(at.x), f64::from(at.y));
+        runner.press_touch_at(at);
+        runner.release_touch_at(at);
+        runner.sync_and_update();
+    };
+    assert!(place(&start(Route::Episode { id: streamed.0 }), "Mark ads").is_none());
+    let mut runner = start(Route::Episode { id: id.0 });
+    press(&mut runner, "Mark ads");
+    let ads = || engine.library().ads(id).unwrap();
+    for (from, to) in [(0, 30_000), (3_725_000, 3_790_000)] {
+        engine.player().send(Command::SeekTo(from));
+        press(&mut runner, "An ad starts here");
+        wait_for(&mut runner, |_| ads().started_ms.is_some());
+        engine.player().send(Command::SeekTo(to));
+        let end = format!("The ad from {} ends here", crate::fmt::clock(from));
+        wait_for(&mut runner, |runner| place(runner, &end).is_some());
+        press(&mut runner, &end);
+        wait_for(&mut runner, |_| ads().started_ms.is_none());
+        wait_for(&mut runner, |runner| {
+            place(runner, "An ad starts here").is_some()
+        });
+    }
+    let segments: Vec<_> = (ads().segments.iter())
+        .map(|s| (s.start_ms, s.end_ms))
+        .collect();
+    assert_eq!(segments, [(0, 30_000), (3_725_000, 3_790_000)]);
+    assert!(place(&runner, "Send").is_some());
+    if let Some(dir) = std::env::var_os("ADS_SHOTS").map(PathBuf::from) {
+        runner.render_to_file(dir.join("ads.png"));
+        start(Route::Player).render_to_file(dir.join("player.png"));
+        start(Route::Episode { id: id.0 }).render_to_file(dir.join("episode.png"));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

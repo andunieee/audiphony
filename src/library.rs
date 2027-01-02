@@ -6,8 +6,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
+use ritualistic::SecretKey;
 
 use crate::{
+    ads::Ads,
     downloads::{Download, DownloadState, Downloads, name_of},
     feed::{Feed, FeedChapters, FeedEpisode, youtube::Found},
     state::{Settings, StateFile},
@@ -60,6 +62,11 @@ impl EpisodeView {
 
     pub fn is_downloaded(&self) -> bool {
         (self.download.as_ref()).is_some_and(|d| d.state == DownloadState::Done)
+    }
+
+    /// Others could not get the same file from a page.
+    pub fn can_mark_ads(&self) -> bool {
+        self.is_downloaded() && self.can_stream()
     }
 }
 
@@ -151,6 +158,25 @@ impl Library {
             s.device.get_or_insert(random);
         })?;
         Ok(self.state.read(|s| s.device).unwrap_or(random))
+    }
+
+    /// The key of this device on nostr, made when it is first needed.
+    pub fn nostr_key(&self) -> Result<SecretKey> {
+        let random = SecretKey::generate().to_hex();
+        self.state.change(|s| {
+            s.nostr_key.get_or_insert(random);
+        })?;
+        let key = self.state.read(|s| s.nostr_key.clone());
+        let key = key.context("There is no nostr key")?;
+        key.parse().context("The nostr key is broken")
+    }
+
+    pub fn ads(&self, id: EpisodeId) -> Result<Ads> {
+        self.downloads.ads(id)
+    }
+
+    pub fn change_ads(&self, id: EpisodeId, change: impl FnOnce(&mut Ads)) -> Result<()> {
+        self.downloads.change_ads(id, change)
     }
 
     pub fn speed_of(&self, id: PodcastId) -> Result<u16> {
@@ -635,7 +661,11 @@ impl Library {
         let done = view
             .download
             .is_some_and(|d| d.state == DownloadState::Done);
-        Ok(wanted && done && view.episode.played && !view.episode.favorite)
+        Ok(wanted
+            && done
+            && view.episode.played
+            && !view.episode.favorite
+            && !self.ads(id)?.is_unsent())
     }
 
     pub fn set_chapters(&self, id: EpisodeId, chapters: Vec<Chapter>) -> Result<()> {
@@ -783,9 +813,14 @@ impl Library {
         self.downloads.hold(id)
     }
 
-    /// Keeps a file that is complete, and gives its size.
-    pub fn finish_download(&self, id: EpisodeId, extension: &str) -> Result<u64> {
-        self.downloads.finish(id, &self.file_name(id)?, extension)
+    /// Keeps a file that is complete, with its address, and gives its size.
+    pub fn finish_download(
+        &self,
+        id: EpisodeId,
+        extension: &str,
+        from: Option<String>,
+    ) -> Result<u64> {
+        (self.downloads).finish(id, &self.file_name(id)?, extension, from)
     }
 
     pub fn fail_download(&self, id: EpisodeId, reason: String) {
@@ -1485,9 +1520,9 @@ pub(crate) mod tests {
         }
         let part = library.download(ids[0]).unwrap().file;
         std::fs::write(&part, "sound").unwrap();
-        assert_eq!(library.finish_download(ids[0], "mp3").unwrap(), 5);
+        assert_eq!(library.finish_download(ids[0], "mp3", None).unwrap(), 5);
         library.fail_download(ids[1], "x".into());
-        assert!(library.finish_download(ids[2], "mp3").is_err());
+        assert!(library.finish_download(ids[2], "mp3", None).is_err());
         library.enqueue(ids[2], false).unwrap();
         library.set_current(Some(ids[1])).unwrap();
         std::fs::write(audio.join("stranger.mp3"), "sound").unwrap();

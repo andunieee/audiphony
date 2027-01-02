@@ -29,6 +29,7 @@ A podcast player for Linux, Windows, macOS and Android, made with [Freya](https:
 - Swipe an episode to the left or to the right to queue it, mark it as played and more, as you choose for each list
 - Hold an episode to pick several, to queue, download, hide or mark them as played together
 - Filter episodes by whether they are played, started, downloaded or hidden
+- Mark the ads in downloaded episodes of RSS and nostr podcasts, and send them over nostr to help detect ads
 - Speed and volume boost, for all podcasts or each one, and speed presets to switch between
 - OPML import and export
 - On Android, background playback, notifications of new episodes, Android Auto, and opening links shared by other apps

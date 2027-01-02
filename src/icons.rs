@@ -17,6 +17,7 @@ macro_rules! icons {
 icons! {
     add
     add_circle
+    ads
     back
     check
     check_all

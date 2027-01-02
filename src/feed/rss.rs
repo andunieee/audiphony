@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 use jiff::{Timestamp, fmt::rfc2822};
 use reqwest::{StatusCode, header};
+use uuid::Uuid;
 
 use super::{Feed, FeedChapters, FeedEpisode, Fetched};
 use crate::store::{Audio, Chapter, NotesFormat, Synced};
@@ -38,6 +39,29 @@ pub async fn fetch(http: &reqwest::Client, url: &str, known: &Synced) -> Result<
     let bytes = response.bytes().await?;
     let feed = tokio::task::spawn_blocking(move || parse(&bytes)).await??;
     Ok(Fetched::Feed(feed, synced))
+}
+
+/// The `podcast:guid` of a feed, or the one its address gives it.
+pub async fn podcast_guid(http: &reqwest::Client, url: &str) -> Result<String> {
+    let response = http.get(url).send().await?.error_for_status()?;
+    let bytes = response.bytes().await?;
+    let own = tokio::task::spawn_blocking(move || own_guid(&bytes)).await??;
+    Ok(own.unwrap_or_else(|| guid_of(url)))
+}
+
+fn own_guid(bytes: &[u8]) -> Result<Option<String>> {
+    let channel = rss::Channel::read_from(bytes).context("That address is not an RSS feed")?;
+    let guid = (channel.extensions().get("podcast"))
+        .and_then(|podcast| podcast.get("guid")?.first()?.value())
+        .and_then(text);
+    Ok(guid)
+}
+
+/// As the podcast namespace says to make it.
+fn guid_of(url: &str) -> String {
+    const PODCASTS: Uuid = uuid::uuid!("ead4c236-bf58-58c6-a2c6-a6b28d128cb6");
+    let address = url.split_once("://").map_or(url, |(_, rest)| rest);
+    Uuid::new_v5(&PODCASTS, address.trim_end_matches('/').as_bytes()).to_string()
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Feed> {
@@ -189,6 +213,19 @@ mod tests {
         assert_eq!(one.guid, "https://a.com/1.mp3");
         assert_eq!(one.duration_ms, Some(90_000));
         assert_eq!(one.published, 0);
+    }
+
+    #[test]
+    fn identifies_podcasts() {
+        assert_eq!(
+            guid_of("https://mp3s.nashownotes.com/pc20rss.xml"),
+            "917393e3-1b1e-5cef-ace4-edaa54e1f810"
+        );
+        assert_eq!(guid_of("http://a.com/feed/"), guid_of("https://a.com/feed"));
+        assert_eq!(own_guid(FEED.as_bytes()).unwrap(), None);
+        let tagged = FEED.replace("<channel>", "<channel><podcast:guid> abc </podcast:guid>");
+        let guid = own_guid(tagged.as_bytes()).unwrap();
+        assert_eq!(guid.as_deref(), Some("abc"));
     }
 
     #[test]

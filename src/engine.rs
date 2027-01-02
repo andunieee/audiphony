@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use jiff::{Timestamp, tz::TimeZone};
 use reqwest::{StatusCode, header};
 use tokio::{
@@ -25,7 +25,7 @@ use tokio::{
 #[cfg(any(test, target_os = "android"))]
 use crate::feed::address_in;
 use crate::{
-    USER_AGENT, antennapod,
+    USER_AGENT, ads, antennapod,
     downloads::tag_of,
     feed::{
         Feed, Fetched, Net, Reach, Single, Target, folder, opml, parse_chapters,
@@ -90,6 +90,7 @@ struct Inner {
     /// New episodes the user was not notified of.
     news: Mutex<Vec<String>>,
     chapters_asked: Mutex<HashSet<EpisodeId>>,
+    sending_ads: Mutex<HashSet<EpisodeId>>,
     /// What another app gave to open.
     shared: watch::Sender<Option<String>>,
     downloads: Mutex<HashMap<EpisodeId, AbortHandle>>,
@@ -158,6 +159,7 @@ impl Engine {
             notices: broadcast::Sender::new(16),
             news: Mutex::default(),
             chapters_asked: Mutex::default(),
+            sending_ads: Mutex::default(),
             shared: watch::Sender::default(),
             downloads: Mutex::default(),
             slots: Arc::new(Semaphore::new(DOWNLOADS_AT_ONCE)),
@@ -796,6 +798,58 @@ impl Engine {
         });
     }
 
+    pub fn is_sending_ads(&self, id: EpisodeId) -> bool {
+        self.0.sending_ads.lock().unwrap().contains(&id)
+    }
+
+    /// Reports the ads marked in a downloaded episode.
+    pub fn send_ads(&self, id: EpisodeId) {
+        if !self.0.sending_ads.lock().unwrap().insert(id) {
+            return;
+        }
+        self.changed();
+        let engine = self.clone();
+        self.0.rt.spawn(async move {
+            let result = engine.report_ads(id).await;
+            engine.0.sending_ads.lock().unwrap().remove(&id);
+            match result {
+                Ok(()) => engine.notice("The ads were sent", false),
+                Err(e) => engine.notice(format!("The ads were not sent: {e:#}"), true),
+            }
+            engine.changed();
+        });
+    }
+
+    async fn report_ads(&self, id: EpisodeId) -> Result<()> {
+        let library = self.library();
+        let view = library.episode(id)?.filter(EpisodeView::can_mark_ads);
+        let view = view.context("The episode is not downloaded")?;
+        let podcast = library.podcast(view.episode.podcast)?;
+        let podcast = podcast.context("The podcast is gone")?;
+        let marked = library.ads(id)?;
+        if marked.segments.is_empty() {
+            bail!("No ads are marked");
+        }
+        let first = (view.episode.audio.iter()).find(|audio| !audio.is_page);
+        let url = (marked.url.clone()).or_else(|| first.map(|audio| audio.url.clone()));
+        let url = url.context("The episode has no address")?;
+        let file = view.download.context("The episode is not downloaded")?.file;
+        let sha256 = tokio::task::spawn_blocking(move || ads::sha256_of(&file)).await??;
+        let net = &self.0.net;
+        let tags = ads::identify(net, &podcast.source, &view.episode).await?;
+        let report = ads::report(tags, &url, &sha256, &marked.segments);
+        let report = report.finalize(&library.nostr_key()?);
+        net.nostr.report_ads(report).await?;
+        let kept = library.change_ads(id, |ads| ads.sent = ads.segments == marked.segments);
+        if let Err(e) = kept {
+            log::warn!("could not note that the ads were sent: {e:#}");
+        }
+        if library.current() != Some(id) {
+            drop_played(library, id);
+        }
+        Ok(())
+    }
+
     pub fn archive(&self, id: PodcastId) {
         self.change(|library| library.archive(id));
     }
@@ -1092,6 +1146,7 @@ impl Engine {
         let Some(part) = self.library().download(id).map(|d| d.file) else {
             return;
         };
+        let mut from = None;
         let mut outcome = Err("The episode has no audio".to_owned());
         for audio in &view.episode.audio {
             outcome = self
@@ -1099,11 +1154,12 @@ impl Engine {
                 .await
                 .map_err(|e| format!("{e:#}"));
             if outcome.is_ok() {
+                from = (!audio.is_page).then(|| audio.url.clone());
                 break;
             }
         }
         let outcome = outcome.and_then(|extension| {
-            let kept = self.library().finish_download(id, extension);
+            let kept = (self.library()).finish_download(id, extension, from);
             kept.map_err(|e| format!("{e:#}"))
         });
         let (detail, ok) = match outcome {

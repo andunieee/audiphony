@@ -74,6 +74,8 @@ pub struct State {
     pub current: Option<EpisodeId>,
     /// A random number that tells this device from others.
     pub device: Option<u64>,
+    /// Signs the reports of ads, in hex.
+    pub nostr_key: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

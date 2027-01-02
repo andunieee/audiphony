@@ -18,6 +18,11 @@ pub struct Relay {
 }
 
 impl CustomRelay for Relay {
+    fn handle_event(&mut self, event: &Event) -> Result<(), String> {
+        self.events.lock().unwrap().push(event.clone());
+        Ok(())
+    }
+
     fn handle_request(&mut self, filter: &Filter) -> Result<Vec<Event>, String> {
         self.asked.lock().unwrap().push(filter.clone());
         let mut events = self.events.lock().unwrap().clone();
@@ -39,6 +44,10 @@ impl Relay {
         });
         tokio::spawn(serve(internals, listener));
         (relay, url)
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
     }
 
     pub fn add(

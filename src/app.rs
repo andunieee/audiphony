@@ -157,6 +157,8 @@ pub enum Route {
         Podcast { id: u64 },
         #[route("/episode/:id", EpisodeScreen)]
         Episode { id: u64 },
+        #[route("/episode/:id/ads", AdsScreen)]
+        Ads { id: u64 },
         #[route("/queue", QueueScreen)]
         Queue,
         #[route("/player", PlayerScreen)]
@@ -181,6 +183,7 @@ impl Route {
         match self {
             Route::Archived | Route::Add | Route::Podcast { .. } => Some(Route::Podcasts),
             Route::Episode { .. }
+            | Route::Ads { .. }
             | Route::Player
             | Route::Settings
             | Route::Swipes

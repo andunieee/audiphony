@@ -9,12 +9,14 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::{library::now, store::EpisodeId};
+use crate::{ads::Ads, library::now, store::EpisodeId};
 
 const PART: &str = "part";
 const TAG: &str = "tag";
 /// Marks a part to be fetched only on Wi-Fi.
 const WIFI: &str = "wifi";
+/// The ads marked in a file, kept beside it as other copies can have others.
+const ADS: &str = "ads";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadState {
@@ -59,6 +61,10 @@ fn wifi_mark_of(part: &Path) -> PathBuf {
     part.with_extension(WIFI)
 }
 
+fn ads_of(file: &Path) -> PathBuf {
+    file.with_extension(ADS)
+}
+
 impl Downloads {
     #[cfg(test)]
     pub fn nowhere() -> Self {
@@ -88,7 +94,7 @@ impl Downloads {
             else {
                 continue;
             };
-            if extension == TAG || extension == WIFI {
+            if [TAG, WIFI, ADS].contains(&extension.as_str()) {
                 continue;
             }
             let Some(id) = episodes.get(&name) else {
@@ -181,13 +187,27 @@ impl Downloads {
     }
 
     /// Makes a file that is complete the download, and gives its size.
-    pub fn finish(&self, id: EpisodeId, name: &str, extension: &str) -> Result<u64> {
+    pub fn finish(
+        &self,
+        id: EpisodeId,
+        name: &str,
+        extension: &str,
+        from: Option<String>,
+    ) -> Result<u64> {
         let mut known = self.known.lock().unwrap();
         let download = known.get_mut(&id).context("The download was cancelled")?;
         let file = self.dir.join(name).with_extension(extension);
         fs::rename(&download.file, &file).context("Could not keep the file")?;
         let _ = fs::remove_file(tag_of(&download.file));
         let _ = fs::remove_file(wifi_mark_of(&download.file));
+        remove_if_there(&ads_of(&file))?;
+        if from.is_some() {
+            let ads = Ads {
+                url: from,
+                ..Ads::default()
+            };
+            write_ads(&file, &ads)?;
+        }
         *download = found(file, DownloadState::Done)?;
         Ok(download.size)
     }
@@ -198,6 +218,21 @@ impl Downloads {
         {
             download.state = DownloadState::Failed { reason };
         }
+    }
+
+    pub fn ads(&self, id: EpisodeId) -> Result<Ads> {
+        let known = self.known.lock().unwrap();
+        let done = known.get(&id).filter(|d| d.state == DownloadState::Done);
+        done.map_or_else(|| Ok(Ads::default()), |d| read_ads(&d.file))
+    }
+
+    pub fn change_ads(&self, id: EpisodeId, change: impl FnOnce(&mut Ads)) -> Result<()> {
+        let known = self.known.lock().unwrap();
+        let done = known.get(&id).filter(|d| d.state == DownloadState::Done);
+        let file = &done.context("The episode is not downloaded")?.file;
+        let mut ads = read_ads(file)?;
+        change(&mut ads);
+        write_ads(file, &ads)
     }
 
     /// Follows an episode whose guid changed. One still on its way gets its name at the end.
@@ -214,6 +249,7 @@ impl Downloads {
         fs::rename(&download.file, &file)?;
         let _ = fs::rename(tag_of(&download.file), tag_of(&file));
         let _ = fs::rename(wifi_mark_of(&download.file), wifi_mark_of(&file));
+        let _ = fs::rename(ads_of(&download.file), ads_of(&file));
         download.file = file;
         Ok(())
     }
@@ -223,11 +259,27 @@ impl Downloads {
         if let Some(download) = known.get(&id) {
             let _ = fs::remove_file(tag_of(&download.file));
             let _ = fs::remove_file(wifi_mark_of(&download.file));
+            let _ = fs::remove_file(ads_of(&download.file));
             remove_if_there(&download.file).context("Could not delete the download")?;
             known.remove(&id);
         }
         Ok(())
     }
+}
+
+fn read_ads(file: &Path) -> Result<Ads> {
+    match fs::read(ads_of(file)) {
+        Ok(json) => Ok(serde_json::from_slice(&json).unwrap_or_else(|e| {
+            log::error!("the ads of {} are broken: {e}", file.display());
+            Ads::default()
+        })),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Ads::default()),
+        Err(e) => Err(e).context("Could not read the ads"),
+    }
+}
+
+fn write_ads(file: &Path, ads: &Ads) -> Result<()> {
+    fs::write(ads_of(file), serde_json::to_vec(ads)?).context("Could not keep the ads")
 }
 
 fn remove_if_there(file: &Path) -> std::io::Result<()> {

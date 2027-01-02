@@ -1,7 +1,7 @@
 pub mod folder;
 pub mod nostr;
 pub mod opml;
-mod rss;
+pub mod rss;
 pub mod search;
 pub mod youtube;
 

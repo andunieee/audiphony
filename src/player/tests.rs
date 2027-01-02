@@ -219,7 +219,7 @@ fn with_streaming(name: &str, test: impl FnOnce(&Setup, EpisodeId)) {
 impl Setup {
     fn download(&self, id: EpisodeId) {
         self.library.start_download(id).unwrap();
-        self.library.finish_download(id, "mp3").unwrap();
+        self.library.finish_download(id, "mp3", None).unwrap();
         self.player.send(Command::Reload);
         self.state();
     }
@@ -516,4 +516,27 @@ fn boosts_the_podcasts_that_ask_for_it() {
     s.player.send(Command::Reload);
     s.state();
     assert_eq!(*s.fake.boost_db.lock().unwrap(), 6);
+}
+
+#[test]
+fn marks_ads_only_in_files() {
+    with_streaming("mark", |s, id| {
+        s.player.send(Command::MarkAd(id));
+        assert!(!s.state().from_file);
+        s.download(id);
+        assert_eq!(s.library.ads(id).unwrap().started_ms, None);
+        s.tell(Update::Loaded);
+        s.player.send(Command::MarkAd(id));
+        s.player.send(Command::MarkAd(s.ids[1]));
+        s.player.send(Command::SeekTo(35_000));
+        s.player.send(Command::MarkAd(id));
+        assert!(s.state().from_file);
+        let segment = crate::ads::Segment {
+            start_ms: 20_000,
+            end_ms: 35_000,
+        };
+        assert_eq!(s.library.ads(id).unwrap().segments, [segment]);
+        s.tell(Update::Failed("broken".into()));
+        assert!(!s.state().from_file);
+    });
 }

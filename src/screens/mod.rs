@@ -1,4 +1,5 @@
 mod add;
+mod ads;
 mod chapters;
 mod episode;
 mod episodes;
@@ -12,6 +13,7 @@ mod settings;
 mod swipe;
 
 pub use add::AddScreen;
+pub use ads::AdsScreen;
 pub use episode::EpisodeScreen;
 pub use episodes::{EpisodesScreen, use_browsing};
 pub use lists::{InboxScreen, LogScreen, QueueScreen};

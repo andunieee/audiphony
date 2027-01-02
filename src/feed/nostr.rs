@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use ritualistic::{
     Event, EventPointer, Filter, ID, Kind, Network, Occurrence, Pointer, ProfilePointer, PubKey,
-    SubscriptionOptions, Timestamp, codes, normalize_url,
+    PublishOptions, SubscriptionOptions, Timestamp, codes, normalize_url,
 };
 use tokio::{
     task::JoinSet,
@@ -36,6 +36,8 @@ const INDEXERS: [&str; 5] = [
     "wss://nos.lol",
     "wss://relay.ditto.pub",
 ];
+/// Collects the reports of ads, and takes nothing else.
+const AD_RELAY: &str = "ws://162.35.30.90:7777/";
 const OUTBOX_RELAYS: usize = 8;
 const AUTHORS: usize = 8;
 const PAGE_WAIT: Duration = Duration::from_secs(15);
@@ -107,6 +109,7 @@ pub fn address(pubkey: &str, relays: &[String]) -> String {
 #[derive(Clone)]
 pub struct Nostr {
     indexers: Vec<String>,
+    ad_relay: String,
 }
 
 impl Default for Nostr {
@@ -117,7 +120,29 @@ impl Default for Nostr {
 
 impl Nostr {
     pub fn with(indexers: Vec<String>) -> Self {
-        Self { indexers }
+        Self {
+            indexers,
+            ad_relay: AD_RELAY.into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_ad_relay(ad_relay: String) -> Self {
+        Self {
+            indexers: vec![],
+            ad_relay,
+        }
+    }
+
+    pub async fn report_ads(&self, report: Event) -> Result<()> {
+        let url = self.ad_relay.clone();
+        connected(move |network| async move {
+            let relay = network.ensure_relay(&url).await;
+            let relay = relay.context("The relay for ads does not answer")?;
+            let sent = relay.publish(report, PublishOptions::default()).await;
+            sent.context("The relay for ads did not take them")
+        })
+        .await?
     }
 
     pub async fn fetch(&self, pubkey: &str, hints: &[String], known: &Synced) -> Result<Fetched> {

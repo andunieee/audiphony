@@ -133,6 +133,14 @@ impl Component for PlayerScreen {
             body.child(picture.width(Size::fill()).height(Size::flex(1.)))
                 .child(rest.width(Size::fill()))
         };
+        let can_mark = loaded(engine.episode(episode)).is_some_and(|view| view.can_mark_ads());
+        let mut buttons = vec![];
+        if can_mark {
+            let marker = icon_button(icons::ads(), colors.text, move || {
+                open(Route::Ads { id: episode.0 })
+            });
+            buttons.push(marker.into_element());
+        }
         let timer = icon_button(
             icons::clock(),
             if player.sleep.is_some() {
@@ -143,10 +151,12 @@ impl Component for PlayerScreen {
             move || timing.set(true),
         );
 
+        buttons.push(timer.into_element());
+
         rect()
             .expanded()
             .content(Content::flex())
-            .child(header("Playing", true, vec![timer.into_element()]))
+            .child(header("Playing", true, buttons))
             .child(body)
             .child(
                 Popup::new()

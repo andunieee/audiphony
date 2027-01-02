@@ -107,7 +107,12 @@ impl Component for EpisodeScreen {
                 },
                 false,
                 move || mark.act(id, move |engine, id| engine.set_played(id, !played)),
-            ));
+            ))
+            .maybe(view.can_mark_ads(), |el| {
+                el.child(text_button("Mark ads", false, move || {
+                    open(Route::Ads { id: id.0 })
+                }))
+            });
 
         let mut content = vec![
             top.into_element(),

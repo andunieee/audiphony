@@ -237,7 +237,11 @@ fn downloads_wait_for_wifi() {
     wait("the one for Wi-Fi", || {
         state(one) == Some(DownloadState::Done)
     });
-    assert_eq!(std::fs::read_dir(dir.join("audio")).unwrap().count(), 2);
+    let files = std::fs::read_dir(dir.join("audio")).unwrap();
+    let extensions = files.map(|file| file.unwrap().path().extension().unwrap().to_owned());
+    let mut extensions: Vec<_> = extensions.collect();
+    extensions.sort();
+    assert_eq!(extensions, ["ads", "ads", "mp3", "mp3"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -836,5 +840,56 @@ fn fetches_everything_again() {
     assert!(!engine.is_fetching(id));
     let kept = library.episode(one).unwrap().unwrap();
     assert_eq!(kept.episode.position_ms, 5_000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reports_ads_in_downloads() {
+    use crate::feed::nostr::{Nostr, tests::Relay};
+    let dir = temp_dir("ads");
+    let server = Server::start();
+    server.serve_feed(&["one"]);
+    server.serve("/one.mp3", "audio/mpeg", "hello");
+    let rt = Runtime::new().unwrap();
+    let (relay, url) = rt.block_on(Relay::start());
+    let mut net = Net::new(http_client().unwrap());
+    net.nostr = Nostr::with_ad_relay(url);
+    let engine = Engine::with(&dir, net).unwrap();
+    let library = engine.library();
+    let feed = format!("{}/feed", server.url);
+    let podcast = rt.block_on(engine.subscribe(feed)).unwrap();
+    let id = library.episodes_of(podcast).unwrap()[0].episode.id;
+    let mark = |ms| library.change_ads(id, |ads| ads.mark(ms));
+    assert!(mark(0).is_err());
+
+    engine.download(id);
+    let done = || library.episode(id).unwrap().unwrap().can_mark_ads();
+    wait("the download", done);
+    assert!(library.ads(id).unwrap().url.is_some());
+    library.change_settings(|s| s.delete_played = true).unwrap();
+    for ms in [60_000, 90_500] {
+        mark(ms).unwrap();
+    }
+    engine.set_played(id, true);
+    assert!(done());
+
+    engine.send_ads(id);
+    wait("the report", || !engine.is_sending_ads(id));
+    let [report] = &relay.events()[..] else {
+        panic!("{:?}", relay.events());
+    };
+    let value = |key: &str| report.tags.find(key).unwrap()[1..].to_vec();
+    assert_eq!(report.kind.0, 6412);
+    assert_eq!(report.pubkey, library.nostr_key().unwrap().pubkey());
+    let ids: Vec<_> = report.tags.find_all("i").map(|tag| &tag[1]).collect();
+    assert!(ids[0].starts_with("podcast:guid:"));
+    assert_eq!(ids[1], "podcast:item:guid:one");
+    assert_eq!(value("url"), [format!("{}/one.mp3", server.url)]);
+    assert_eq!(
+        value("x"),
+        ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    );
+    assert_eq!(value("segment"), ["60", "90.5"]);
+    assert!(!done());
     let _ = std::fs::remove_dir_all(dir);
 }

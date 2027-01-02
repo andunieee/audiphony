@@ -77,6 +77,8 @@ pub struct PlayerState {
     pub sleep: Option<Sleep>,
     pub error: Option<String>,
     pub asking: Option<Question>,
+    /// It plays the download, not a stream.
+    pub from_file: bool,
 }
 
 impl PlayerState {
@@ -138,6 +140,8 @@ pub enum Command {
     Back,
     Forward,
     Sleep(Option<Sleep>),
+    /// An ad starts or ends here, if this is the episode that plays.
+    MarkAd(EpisodeId),
     /// The speed or whether the episode still exists may have changed.
     Reload,
     Update(u64, Update),
@@ -371,6 +375,14 @@ impl Worker {
                 self.state.sleep = sleep;
                 Ok(())
             }
+            Command::MarkAd(id) => {
+                if self.current() == Some(id) && self.state.from_file {
+                    let at = self.state.position_ms;
+                    self.around.library.change_ads(id, |ads| ads.mark(at))?;
+                    (self.around.changed)();
+                }
+                Ok(())
+            }
             Command::Reload => self.reload(),
             #[cfg(test)]
             Command::Sync(done) => {
@@ -431,6 +443,7 @@ impl Worker {
             duration_ms: view.duration_ms,
             error: None,
             asking: None,
+            from_file: self.tried_file,
         };
         Ok(true)
     }
@@ -608,6 +621,7 @@ impl Worker {
 
     fn load(&mut self, url: String) {
         self.remote = url.starts_with("http");
+        self.state.from_file = self.tried_file && !self.remote;
         if let (Some(track), Some(backend)) = (self.track(url), &self.backend) {
             backend.load(self.ticket, track);
             self.loaded = true;
